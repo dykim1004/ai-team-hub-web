@@ -13,14 +13,15 @@
 </head>
 <body>
   <div class="wrap">
-    <header>
-      <div>
+    <header class="top-header">
+      <div class="header-title">
         <a class="back-link" href="./index.html">← AI Team Hub Web 홈으로</a>
         <h1>비공개 허브 운영 대시보드</h1>
         <div class="sub" id="meta-line">미연결 · 읽기 전용 GitHub PAT를 입력하면 브라우저에서 직접 비공개 허브를 조회합니다.</div>
       </div>
-      <div class="controls">
+      <div class="controls" role="group" aria-label="대시보드 제어">
         <button id="refresh-btn" type="button" class="hidden">새로고침</button>
+        <button id="auth-toggle-btn" type="button" class="hidden" aria-expanded="true" aria-controls="auth-section">연결 설정</button>
         <button id="disconnect-btn" type="button" class="danger hidden">연결 해제 / 토큰 삭제</button>
         <button id="theme-btn" type="button">테마 전환</button>
       </div>
@@ -29,7 +30,7 @@
     <div id="status-banner" class="banner hidden" role="status" aria-live="polite"></div>
     <div id="scope-banner" class="banner warn hidden" role="alert"></div>
 
-    <section aria-label="GitHub 인증 연결">
+    <section id="auth-section" aria-label="GitHub 인증 연결">
       <h2>GitHub 읽기 전용 PAT 인증</h2>
       <p class="muted">
         이 공개 페이지에는 내부 운영 데이터나 토큰이 전혀 저장되지 않습니다. 입력한 토큰은 브라우저가
@@ -79,75 +80,207 @@
       </details>
     </section>
 
-    <div id="dashboard-content" class="hidden">
-      <div class="kpi-grid">
-        <div class="kpi"><div class="kpi-label">결정 필요</div><div class="kpi-val" id="kpi-decisions">-</div></div>
-        <div class="kpi"><div class="kpi-label">진행 중</div><div class="kpi-val" id="kpi-progress">-</div></div>
-        <div class="kpi"><div class="kpi-label">대기 중</div><div class="kpi-val" id="kpi-waiting">-</div></div>
-        <div class="kpi"><div class="kpi-label">오픈 작업 PR</div><div class="kpi-val" id="kpi-prs">-</div></div>
-        <div class="kpi"><div class="kpi-label">실행 주체</div><div class="kpi-val" id="kpi-agents">-</div></div>
+    <div id="dashboard-content" class="hidden" hidden>
+      <nav class="tab-nav" aria-label="대시보드 섹션">
+        <div class="tab-bar" id="tab-list" role="tablist" aria-label="대시보드 탭">
+          <button
+            id="tab-overview"
+            class="tab-btn"
+            type="button"
+            role="tab"
+            data-tab="overview"
+            aria-selected="true"
+            aria-controls="panel-overview"
+            tabindex="0"
+          >
+            <span class="tab-label">요약</span>
+            <span class="tab-badge" id="badge-overview">0</span>
+          </button>
+          <button
+            id="tab-tasks"
+            class="tab-btn"
+            type="button"
+            role="tab"
+            data-tab="tasks"
+            aria-selected="false"
+            aria-controls="panel-tasks"
+            tabindex="-1"
+          >
+            <span class="tab-label">작업</span>
+            <span class="tab-badge" id="badge-tasks">0</span>
+          </button>
+          <button
+            id="tab-prs"
+            class="tab-btn"
+            type="button"
+            role="tab"
+            data-tab="prs"
+            aria-selected="false"
+            aria-controls="panel-prs"
+            tabindex="-1"
+          >
+            <span class="tab-label">PR</span>
+            <span class="tab-badge" id="badge-prs">0</span>
+          </button>
+          <button
+            id="tab-agents"
+            class="tab-btn"
+            type="button"
+            role="tab"
+            data-tab="agents"
+            aria-selected="false"
+            aria-controls="panel-agents"
+            tabindex="-1"
+          >
+            <span class="tab-label">예산</span>
+            <span class="tab-badge" id="badge-agents">0</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- Tab 1: Overview -->
+      <div id="panel-overview" class="tab-panel" role="tabpanel" aria-labelledby="tab-overview" tabindex="-1">
+        <div class="kpi-grid" role="group" aria-label="핵심 지표 바로가기">
+          <button id="kpi-btn-decisions" type="button" class="kpi-btn">
+            <span class="kpi-label">결정 필요</span>
+            <span class="kpi-val" id="kpi-decisions">-</span>
+          </button>
+          <button id="kpi-btn-progress" type="button" class="kpi-btn">
+            <span class="kpi-label">진행 중</span>
+            <span class="kpi-val" id="kpi-progress">-</span>
+          </button>
+          <button id="kpi-btn-waiting" type="button" class="kpi-btn">
+            <span class="kpi-label">대기 중</span>
+            <span class="kpi-val" id="kpi-waiting">-</span>
+          </button>
+          <button id="kpi-btn-prs" type="button" class="kpi-btn">
+            <span class="kpi-label">오픈 작업 PR</span>
+            <span class="kpi-val" id="kpi-prs">-</span>
+          </button>
+          <button id="kpi-btn-agents" type="button" class="kpi-btn">
+            <span class="kpi-label">실행 주체</span>
+            <span class="kpi-val" id="kpi-agents">-</span>
+          </button>
+        </div>
+
+        <section>
+          <h2 id="decisions-heading" tabindex="-1">결정 필요 (사용자 확인 대기)</h2>
+          <div id="decisions-list"></div>
+        </section>
+
+        <section>
+          <div class="section-head">
+            <h2 id="overview-budget-heading" tabindex="-1">예산 안전망 요약</h2>
+            <button id="jump-agents-btn" type="button" class="link-btn">예산 탭 전체 보기 →</button>
+          </div>
+          <div id="overview-budget-summary"></div>
+        </section>
+
+        <section>
+          <div class="section-head">
+            <h2 id="overview-progress-heading" tabindex="-1">진행 중 작업 요약</h2>
+            <button id="jump-tasks-btn" type="button" class="link-btn">작업 탭 전체 보기 →</button>
+          </div>
+          <div id="overview-progress-list"></div>
+        </section>
       </div>
 
-      <section>
-        <h2>결정 필요 (사용자 확인 대기)</h2>
-        <div id="decisions-list"></div>
-      </section>
+      <!-- Tab 2: Tasks -->
+      <div id="panel-tasks" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-tasks" tabindex="-1" hidden>
+        <section>
+          <div class="section-head">
+            <h2 id="tasks-heading" tabindex="-1">작업 현황</h2>
+            <div class="toolbar">
+              <div class="seg-group" role="group" aria-label="작업 상태 필터">
+                <button type="button" class="seg-btn active" data-task-filter="all" aria-pressed="true">전체</button>
+                <button type="button" class="seg-btn" data-task-filter="in_progress" aria-pressed="false">진행 중</button>
+                <button type="button" class="seg-btn" data-task-filter="waiting" aria-pressed="false">대기 중</button>
+                <button type="button" class="seg-btn" data-task-filter="done" aria-pressed="false">최근 완료</button>
+              </div>
+              <input
+                id="task-search"
+                type="search"
+                placeholder="작업·담당자·PR 검색"
+                aria-label="작업 검색"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </div>
+          </div>
+          <div id="tasks-empty-search" class="empty hidden">검색 조건에 일치하는 작업이 없습니다.</div>
 
-      <section>
-        <h2>
-          에이전트 현황 및 예산 안전망 (5시간 · 주간)
-          <select id="status-filter" aria-label="예산 상태 필터">
-            <option value="all">전체 상태</option>
-            <option value="미확인">미확인</option>
-            <option value="정상">정상</option>
-            <option value="주의">주의</option>
-            <option value="보호">보호</option>
-            <option value="차단">차단</option>
-          </select>
-        </h2>
-        <div class="agent-grid" id="agent-grid"></div>
-      </section>
+          <div id="tasks-group-progress" class="task-group">
+            <h3>진행 중 작업</h3>
+            <div class="table-wrap">
+              <table class="responsive-table">
+                <thead>
+                  <tr><th>작업</th><th>기준 PR / 이슈</th><th>대표 담당자</th><th>상태</th><th>비고</th></tr>
+                </thead>
+                <tbody id="progress-body"></tbody>
+              </table>
+            </div>
+          </div>
 
-      <section>
-        <h2>오픈 PR 현황</h2>
-        <div id="prs-container"></div>
-      </section>
+          <div id="tasks-group-waiting" class="task-group">
+            <h3>대기 중 작업</h3>
+            <div class="table-wrap">
+              <table class="responsive-table">
+                <thead>
+                  <tr><th>작업</th><th>예정 담당자</th><th>우선순위</th><th>비고</th></tr>
+                </thead>
+                <tbody id="waiting-body"></tbody>
+              </table>
+            </div>
+          </div>
 
-      <section>
-        <h2>진행 중 작업</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>작업</th><th>기준 PR / 이슈</th><th>대표 담당자</th><th>상태</th><th>비고</th></tr>
-            </thead>
-            <tbody id="progress-body"></tbody>
-          </table>
-        </div>
-      </section>
+          <div id="tasks-group-done" class="task-group">
+            <h3>최근 완료 (최신 5건)</h3>
+            <div class="table-wrap">
+              <table class="responsive-table">
+                <thead>
+                  <tr><th>완료일</th><th>작업</th><th>담당</th><th>결과 경로</th></tr>
+                </thead>
+                <tbody id="done-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
 
-      <section>
-        <h2>대기 중 작업</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>작업</th><th>예정 담당자</th><th>우선순위</th><th>비고</th></tr>
-            </thead>
-            <tbody id="waiting-body"></tbody>
-          </table>
-        </div>
-      </section>
+      <!-- Tab 3: PRs -->
+      <div id="panel-prs" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-prs" tabindex="-1" hidden>
+        <section>
+          <div class="section-head">
+            <h2 id="prs-heading" tabindex="-1">오픈 PR 현황</h2>
+            <div class="seg-group" role="group" aria-label="PR 상태 필터">
+              <button type="button" class="seg-btn active" data-pr-filter="all" aria-pressed="true">전체</button>
+              <button type="button" class="seg-btn" data-pr-filter="open" aria-pressed="false">Open</button>
+              <button type="button" class="seg-btn" data-pr-filter="draft" aria-pressed="false">Draft</button>
+            </div>
+          </div>
+          <div id="prs-container"></div>
+        </section>
+      </div>
 
-      <section>
-        <h2>최근 완료 (최신 5건)</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>완료일</th><th>작업</th><th>담당</th><th>결과 경로</th></tr>
-            </thead>
-            <tbody id="done-body"></tbody>
-          </table>
-        </div>
-      </section>
+      <!-- Tab 4: Agents & Budget -->
+      <div id="panel-agents" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-agents" tabindex="-1" hidden>
+        <section>
+          <div class="section-head">
+            <h2 id="agents-heading" tabindex="-1">에이전트 현황 및 예산 안전망 (5시간 · 주간)</h2>
+            <select id="status-filter" aria-label="예산 상태 필터">
+              <option value="all">전체 상태</option>
+              <option value="차단">차단</option>
+              <option value="보호">보호</option>
+              <option value="주의">주의</option>
+              <option value="미확인">미확인</option>
+              <option value="정상">정상</option>
+            </select>
+          </div>
+          <div id="agents-pool-meta" class="notice"></div>
+          <div class="agent-grid" id="agent-grid"></div>
+          <p id="agents-empty-filter" class="empty hidden">선택한 예산 상태에 해당하는 에이전트가 없습니다.</p>
+        </section>
+      </div>
     </div>
   </div>
 

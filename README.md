@@ -14,6 +14,10 @@
 
 - **공개 저장소에 내부 데이터 0바이트 저장**: `dashboard.html`, `dashboard-core.js`, `dashboard.js`, `dashboard.css`는 빈 UI 셸이며, 내부 운영 문서·작업 현황·토큰을 커밋하지 않습니다.
 - **브라우저 직접 조회 인증**: 사용자가 브라우저에 읽기 전용 Fine-grained GitHub PAT(`dykim1004/ai-team-hub` 단일 저장소, `Contents: Read-only`, `Pull requests: Read-only`)를 입력하면 브라우저가 `https://api.github.com`으로 직접 Private 저장소를 조회해 렌더링합니다.
+- **모바일·웹 집중형 UX**:
+  - 연결 성공 시 인증 폼을 자동 접어 첫 화면을 핵심 요약에 집중시키고, 상단 **연결 설정** 버튼으로 언제든 다시 펼칠 수 있습니다(**연결 해제 / 토큰 삭제** 버튼은 접힌 폼 바깥에 상시 유지).
+  - 상단 고정 4개 탭(**요약 / 작업 / PR / 예산**)과 건수·상태 배지(`미조회`·`100+` 포함), KPI 바로가기, 작업 상태 서브필터·메모리 전용 클라이언트 검색을 제공합니다(탭 전환 시 API 재조회 없음).
+  - 키보드 접근성(`role="tablist"`/`tab`/`tabpanel`, `aria-selected`, roving `tabindex`, `ArrowLeft`/`ArrowRight`/`Home`/`End`, 비활성 패널 `hidden`)과 단일 DOM 반응형 테이블→모바일 카드 전환(`320px` 줄바꿈·`44px` 터치 영역)을 적용했습니다.
 - **내장 보안 가드**:
   - 엄격한 CSP(`script-src 'self'`, `style-src 'self'`, `connect-src https://api.github.com`, `form-action 'none'`, 인라인 스크립트 없음) 및 `referrer: no-referrer`
   - 토큰은 기본 메모리 보관(`localStorage` 미사용)이며, 선택형 `sessionStorage`는 같은 `github.io` origin 전체에서 경계를 공유하고 브라우저 세션 복원으로 남을 수 있으므로 개인 기기에서만 사용하고 종료 시 **연결 해제 / 토큰 삭제** 버튼 사용 권장

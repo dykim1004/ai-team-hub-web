@@ -273,8 +273,10 @@
         return label;
       }
     }
-    const ipv6Candidates = content.match(/[0-9a-fA-F:]+(?:%[A-Za-z0-9_.-]+)?/g) || [];
-    for (const candidate of ipv6Candidates) {
+    const ipv6Re = /(^|[^A-Za-z0-9_:])([0-9a-fA-F:]+(?:%[A-Za-z0-9_.-]+)?)(?=$|[^A-Za-z0-9_:])/g;
+    let match;
+    while ((match = ipv6Re.exec(content)) !== null) {
+      const candidate = match[2];
       if (candidate.split(":").length >= 3 && looksLikeIpv6(candidate)) {
         return "IPv6 Address";
       }
@@ -397,6 +399,7 @@
       headSha: input.headSha || "unknown",
       fetchedAtLabel: input.fetchedAtLabel || "-",
       poolSummary: summarizePoolIndependence(agents),
+      budgetCounts: summarizeBudgetCounts(agents),
       summary: {
         decisions: decisions.length,
         inProgress: inProgress.length,
@@ -419,6 +422,25 @@
     };
   }
 
+  function summarizeBudgetCounts(agents) {
+    const counts = { 차단: 0, 보호: 0, 주의: 0, 미확인: 0, 정상: 0 };
+    for (const agent of agents || []) {
+      const key = Object.prototype.hasOwnProperty.call(counts, agent.effective)
+        ? agent.effective
+        : "미확인";
+      counts[key] += 1;
+    }
+    return counts;
+  }
+
+  function matchesSearchQuery(fields, rawQuery) {
+    const q = String(rawQuery || "").trim().toLowerCase();
+    if (!q) {
+      return true;
+    }
+    return (fields || []).some((val) => String(val || "").toLowerCase().includes(q));
+  }
+
   return {
     DEFAULT_REPO,
     parseRepoSlug,
@@ -430,6 +452,8 @@
     resolveEffectiveBudgetStatus,
     parsePoolIndependence,
     summarizePoolIndependence,
+    summarizeBudgetCounts,
+    matchesSearchQuery,
     extractPoolAlias,
     parseMarkdownSections,
     decodeBase64Utf8,
