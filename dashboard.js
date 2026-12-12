@@ -1,4 +1,12 @@
 (function (root, factory) {
+  function getSafeSessionStorage(globalObj) {
+    try {
+      return globalObj && globalObj.sessionStorage ? globalObj.sessionStorage : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   const api = factory();
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;
@@ -8,8 +16,8 @@
       api.initDashboardApp({
         doc: document,
         core: root.HubDashboardCore,
-        fetchFn: typeof fetch !== "undefined" ? fetch.bind(globalThis) : null,
-        storage: typeof sessionStorage !== "undefined" ? sessionStorage : null,
+        fetchFn: typeof fetch !== "undefined" ? fetch.bind(root) : null,
+        storage: getSafeSessionStorage(root),
         AbortControllerCtor: typeof AbortController !== "undefined" ? AbortController : null,
       });
     }

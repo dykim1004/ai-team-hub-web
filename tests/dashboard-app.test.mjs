@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const Core = require("../dashboard-core.js");
 const App = require("../dashboard.js");
 
@@ -361,5 +366,66 @@ test("P2 regression: disconnect/wipe button stays available when sensitive-leak 
 
   dom.byId.get("disconnect-btn").dispatch("click");
   assert.equal(storage.getItem(App.SESSION_TOKEN_KEY), null);
+  assert.equal(dom.byId.get("disconnect-btn").classList.contains("hidden"), true);
+});
+
+test("P2 regression: browser auto-init survives SecurityError on sessionStorage getter and supports memory-only auth", async () => {
+  const dom = createFakeDom();
+  const rootDir = path.resolve(__dirname, "..");
+  const coreSrc = fs.readFileSync(path.join(rootDir, "dashboard-core.js"), "utf8");
+  const appSrc = fs.readFileSync(path.join(rootDir, "dashboard.js"), "utf8");
+
+  const fetchFn = async (url) => {
+    if (url.endsWith("contents/STATUS.md")) return okResponse({ content: b64(CLEAN_STATUS) });
+    if (url.endsWith("contents/docs/ops/agent-matrix.md")) return okResponse({ content: b64(CLEAN_MATRIX) });
+    if (url.endsWith("contents/docs/ops/budget-state.json")) return okResponse({ content: b64(CLEAN_BUDGET) });
+    if (url.endsWith("commits/main")) return okResponse({ sha: "4444444ddddddd" });
+    if (url.includes("pulls?state=open")) return okResponse([]);
+    throw new Error(`unexpected url ${url}`);
+  };
+
+  const sandbox = {
+    document: dom,
+    fetch: fetchFn,
+    AbortController,
+    URL,
+    TextDecoder,
+    atob: (s) => Buffer.from(s, "base64").toString("binary"),
+    Date,
+    Promise,
+    JSON,
+    Set,
+    Error,
+    SyntaxError,
+    encodeURIComponent,
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.window = sandbox;
+  Object.defineProperty(sandbox, "sessionStorage", {
+    enumerable: true,
+    get() {
+      const err = new Error("The operation is insecure.");
+      err.name = "SecurityError";
+      throw err;
+    },
+  });
+
+  const ctx = vm.createContext(sandbox);
+  assert.doesNotThrow(() => {
+    vm.runInContext(coreSrc, ctx, { filename: "dashboard-core.js" });
+    vm.runInContext(appSrc, ctx, { filename: "dashboard.js" });
+  });
+
+  // Memory-only auth works even when sessionStorage getter throws SecurityError
+  dom.byId.get("token-input").value = "synthetic-memory-token";
+  dom.byId.get("remember-session").checked = false;
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.equal(dom.byId.get("dashboard-content").classList.contains("hidden"), false);
+  assert.equal(dom.byId.get("disconnect-btn").classList.contains("hidden"), false);
+
+  dom.byId.get("disconnect-btn").dispatch("click");
+  assert.equal(dom.byId.get("dashboard-content").classList.contains("hidden"), true);
   assert.equal(dom.byId.get("disconnect-btn").classList.contains("hidden"), true);
 });
