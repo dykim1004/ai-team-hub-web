@@ -128,6 +128,7 @@ test("parsePoolIndependence distinguishes 독립, 공유, 미확인 accurately",
 test("findSensitiveLeak blocks tokens, emails, phones, IPs, Snowflake IDs and passes clean text", () => {
   assert.equal(Core.findSensitiveLeak(SAMPLE_STATUS), null);
   assert.equal(Core.findSensitiveLeak("갱신 시각 2026-12-12T12:12:07Z"), null);
+  assert.equal(Core.findSensitiveLeak("CSS selector td::before and std::bad_alloc"), null);
 
   const syntheticEmail = ["user.test", "@", "example.invalid"].join("");
   const syntheticPat = ["ghp", "_", "1234567890", "abcdefghij123456"].join("");
@@ -194,6 +195,9 @@ test("buildDashboardModel parses tables, splits PR #1, marks truncation, and sum
   assert.equal(model.prs.workPrs.length, 2);
   assert.equal(model.prs.workPrs[1].url, null);
   assert.equal(model.prs.dotPr.number, 1);
+  assert.deepEqual(model.budgetCounts, { 차단: 0, 보호: 0, 주의: 1, 미확인: 2, 정상: 0 });
+  assert.equal(Core.matchesSearchQuery(["샘플 작업 A", "agent-a"], "AGENT-A"), true);
+  assert.equal(Core.matchesSearchQuery(["샘플 작업 A", "agent-a"], "없는검색어"), false);
   assert.equal(Core.parseLinkHasNext('<https://api.github.com/x?page=2>; rel="next"'), true);
   assert.equal(Core.parseLinkHasNext('<https://api.github.com/x?page=1>; rel="prev"'), false);
 });

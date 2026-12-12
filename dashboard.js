@@ -27,6 +27,7 @@
 
   const SESSION_TOKEN_KEY = "ai_team_hub_pat_session";
   const SESSION_REPO_KEY = "ai_team_hub_repo_session";
+  const TAB_ORDER = ["overview", "tasks", "prs", "agents"];
 
   function initDashboardApp(options) {
     const doc = options.doc;
@@ -43,35 +44,95 @@
     let currentRepoSlug = Core.DEFAULT_REPO;
     let activeRequestGeneration = 0;
     let activeAbortController = null;
+    let currentModel = null;
+    let activeTab = "overview";
+    let taskFilter = "all";
+    let prFilter = "all";
+    let authExpanded = true;
 
     const els = {
       metaLine: doc.getElementById("meta-line"),
+      authSection: doc.getElementById("auth-section"),
       authForm: doc.getElementById("auth-form"),
       repoInput: doc.getElementById("repo-input"),
       tokenInput: doc.getElementById("token-input"),
       rememberSession: doc.getElementById("remember-session"),
       connectBtn: doc.getElementById("connect-btn"),
       refreshBtn: doc.getElementById("refresh-btn"),
+      authToggleBtn: doc.getElementById("auth-toggle-btn"),
       disconnectBtn: doc.getElementById("disconnect-btn"),
       themeBtn: doc.getElementById("theme-btn"),
       statusBanner: doc.getElementById("status-banner"),
       scopeBanner: doc.getElementById("scope-banner"),
       dashboardContent: doc.getElementById("dashboard-content"),
+      tabList: doc.getElementById("tab-list"),
+      tabs: {
+        overview: doc.getElementById("tab-overview"),
+        tasks: doc.getElementById("tab-tasks"),
+        prs: doc.getElementById("tab-prs"),
+        agents: doc.getElementById("tab-agents"),
+      },
+      badges: {
+        overview: doc.getElementById("badge-overview"),
+        tasks: doc.getElementById("badge-tasks"),
+        prs: doc.getElementById("badge-prs"),
+        agents: doc.getElementById("badge-agents"),
+      },
+      panels: {
+        overview: doc.getElementById("panel-overview"),
+        tasks: doc.getElementById("panel-tasks"),
+        prs: doc.getElementById("panel-prs"),
+        agents: doc.getElementById("panel-agents"),
+      },
+      kpiBtns: {
+        decisions: doc.getElementById("kpi-btn-decisions"),
+        progress: doc.getElementById("kpi-btn-progress"),
+        waiting: doc.getElementById("kpi-btn-waiting"),
+        prs: doc.getElementById("kpi-btn-prs"),
+        agents: doc.getElementById("kpi-btn-agents"),
+      },
       kpiDecisions: doc.getElementById("kpi-decisions"),
       kpiProgress: doc.getElementById("kpi-progress"),
       kpiWaiting: doc.getElementById("kpi-waiting"),
       kpiPrs: doc.getElementById("kpi-prs"),
       kpiAgents: doc.getElementById("kpi-agents"),
+      decisionsHeading: doc.getElementById("decisions-heading"),
       decisionsList: doc.getElementById("decisions-list"),
-      statusFilter: doc.getElementById("status-filter"),
-      agentGrid: doc.getElementById("agent-grid"),
-      prsContainer: doc.getElementById("prs-container"),
+      overviewBudgetSummary: doc.getElementById("overview-budget-summary"),
+      overviewProgressList: doc.getElementById("overview-progress-list"),
+      jumpAgentsBtn: doc.getElementById("jump-agents-btn"),
+      jumpTasksBtn: doc.getElementById("jump-tasks-btn"),
+      tasksHeading: doc.getElementById("tasks-heading"),
+      taskSearch: doc.getElementById("task-search"),
+      tasksEmptySearch: doc.getElementById("tasks-empty-search"),
+      tasksGroupProgress: doc.getElementById("tasks-group-progress"),
+      tasksGroupWaiting: doc.getElementById("tasks-group-waiting"),
+      tasksGroupDone: doc.getElementById("tasks-group-done"),
       progressBody: doc.getElementById("progress-body"),
       waitingBody: doc.getElementById("waiting-body"),
       doneBody: doc.getElementById("done-body"),
+      prsHeading: doc.getElementById("prs-heading"),
+      prsContainer: doc.getElementById("prs-container"),
+      agentsHeading: doc.getElementById("agents-heading"),
+      statusFilter: doc.getElementById("status-filter"),
+      agentsPoolMeta: doc.getElementById("agents-pool-meta"),
+      agentGrid: doc.getElementById("agent-grid"),
+      agentsEmptyFilter: doc.getElementById("agents-empty-filter"),
     };
 
+    const taskFilterBtns =
+      doc.querySelectorAll ? Array.from(doc.querySelectorAll("[data-task-filter]")) : [];
+    const prFilterBtns =
+      doc.querySelectorAll ? Array.from(doc.querySelectorAll("[data-pr-filter]")) : [];
+
+    function setVisible(node, visible) {
+      if (!node) return;
+      node.classList.toggle("hidden", !visible);
+      node.hidden = !visible;
+    }
+
     function clearChildren(node) {
+      if (!node) return;
       while (node.firstChild) {
         node.removeChild(node.firstChild);
       }
@@ -86,6 +147,21 @@
         node.textContent = String(text);
       }
       return node;
+    }
+
+    function tdWithLabel(label, textOrNode) {
+      const td = doc.createElement("td");
+      if (td.setAttribute) {
+        td.setAttribute("data-label", label);
+      } else {
+        td.dataset.label = label;
+      }
+      if (typeof textOrNode === "string" || typeof textOrNode === "number") {
+        td.textContent = String(textOrNode);
+      } else if (textOrNode) {
+        td.appendChild(textOrNode);
+      }
+      return td;
     }
 
     function codeEl(text) {
@@ -110,17 +186,19 @@
     }
 
     function showBanner(bannerEl, message, kind) {
+      if (!bannerEl) return;
       if (!message) {
-        bannerEl.classList.add("hidden");
+        setVisible(bannerEl, false);
         bannerEl.textContent = "";
         bannerEl.classList.remove("error", "warn");
         return;
       }
       bannerEl.textContent = message;
-      bannerEl.classList.remove("hidden", "error", "warn");
+      bannerEl.classList.remove("error", "warn");
       if (kind === "error" || kind === "warn") {
         bannerEl.classList.add(kind);
       }
+      setVisible(bannerEl, true);
     }
 
     function formatKstNow() {
@@ -149,10 +227,105 @@
       }
     }
 
+    function setAuthExpanded(expanded) {
+      authExpanded = Boolean(expanded);
+      setVisible(els.authSection, authExpanded);
+      if (els.authToggleBtn && els.authToggleBtn.setAttribute) {
+        els.authToggleBtn.setAttribute("aria-expanded", authExpanded ? "true" : "false");
+      }
+    }
+
     function syncAuthControls() {
       const hasToken = Boolean(getActiveToken());
-      els.disconnectBtn.classList.toggle("hidden", !hasToken);
-      els.refreshBtn.classList.toggle("hidden", !hasToken);
+      const hasLoadedModel = Boolean(currentModel);
+      setVisible(els.disconnectBtn, hasToken);
+      setVisible(els.refreshBtn, hasToken);
+      setVisible(els.authToggleBtn, hasToken && hasLoadedModel);
+    }
+
+    function setActiveTab(tabKey, optionsObj) {
+      const key = TAB_ORDER.includes(tabKey) ? tabKey : "overview";
+      activeTab = key;
+      for (const name of TAB_ORDER) {
+        const isCurrent = name === key;
+        const tabEl = els.tabs[name];
+        const panelEl = els.panels[name];
+        if (tabEl) {
+          if (tabEl.setAttribute) {
+            tabEl.setAttribute("aria-selected", isCurrent ? "true" : "false");
+            tabEl.setAttribute("tabindex", isCurrent ? "0" : "-1");
+          }
+          tabEl.tabIndex = isCurrent ? 0 : -1;
+        }
+        setVisible(panelEl, isCurrent);
+      }
+      if (optionsObj && optionsObj.focusTab && els.tabs[key] && els.tabs[key].focus) {
+        els.tabs[key].focus();
+      }
+      if (optionsObj && optionsObj.focusTarget && optionsObj.focusTarget.focus) {
+        optionsObj.focusTarget.focus();
+      }
+    }
+
+    function setTaskFilter(nextFilter) {
+      taskFilter = ["all", "in_progress", "waiting", "done"].includes(nextFilter)
+        ? nextFilter
+        : "all";
+      for (const btn of taskFilterBtns) {
+        const isCurrent = btn.dataset && btn.dataset.taskFilter === taskFilter;
+        btn.classList.toggle("active", isCurrent);
+        if (btn.setAttribute) {
+          btn.setAttribute("aria-pressed", isCurrent ? "true" : "false");
+        }
+      }
+      if (currentModel) {
+        renderTasksPanel(currentModel);
+      }
+    }
+
+    function setPrFilter(nextFilter) {
+      prFilter = ["all", "open", "draft"].includes(nextFilter) ? nextFilter : "all";
+      for (const btn of prFilterBtns) {
+        const isCurrent = btn.dataset && btn.dataset.prFilter === prFilter;
+        btn.classList.toggle("active", isCurrent);
+        if (btn.setAttribute) {
+          btn.setAttribute("aria-pressed", isCurrent ? "true" : "false");
+        }
+      }
+      if (currentModel) {
+        renderPrsPanel(currentModel);
+      }
+    }
+
+    function clearAllDashboardDom() {
+      currentModel = null;
+      setVisible(els.dashboardContent, false);
+      clearChildren(els.decisionsList);
+      clearChildren(els.overviewBudgetSummary);
+      clearChildren(els.overviewProgressList);
+      clearChildren(els.agentGrid);
+      clearChildren(els.prsContainer);
+      clearChildren(els.progressBody);
+      clearChildren(els.waitingBody);
+      clearChildren(els.doneBody);
+      if (els.agentsPoolMeta) els.agentsPoolMeta.textContent = "";
+      if (els.taskSearch) els.taskSearch.value = "";
+      if (els.statusFilter) els.statusFilter.value = "all";
+      setVisible(els.tasksEmptySearch, false);
+      setVisible(els.agentsEmptyFilter, false);
+      taskFilter = "all";
+      prFilter = "all";
+      for (const btn of taskFilterBtns) {
+        const isAll = btn.dataset && btn.dataset.taskFilter === "all";
+        btn.classList.toggle("active", isAll);
+        if (btn.setAttribute) btn.setAttribute("aria-pressed", isAll ? "true" : "false");
+      }
+      for (const btn of prFilterBtns) {
+        const isAll = btn.dataset && btn.dataset.prFilter === "all";
+        btn.classList.toggle("active", isAll);
+        if (btn.setAttribute) btn.setAttribute("aria-pressed", isAll ? "true" : "false");
+      }
+      setActiveTab("overview");
     }
 
     function abortInFlightRequests() {
@@ -167,7 +340,7 @@
       }
     }
 
-    function wipeTokenAndState(message) {
+    function wipeTokenAndState(message, restoreFocus) {
       abortInFlightRequests();
       memoryToken = "";
       els.tokenInput.value = "";
@@ -182,17 +355,16 @@
       }
       els.connectBtn.disabled = false;
       els.refreshBtn.disabled = false;
-      els.dashboardContent.classList.add("hidden");
+      clearAllDashboardDom();
+      setAuthExpanded(true);
       syncAuthControls();
-      clearChildren(els.decisionsList);
-      clearChildren(els.agentGrid);
-      clearChildren(els.prsContainer);
-      clearChildren(els.progressBody);
-      clearChildren(els.waitingBody);
-      clearChildren(els.doneBody);
-      els.metaLine.textContent = "미연결 · 읽기 전용 GitHub PAT를 입력하면 브라우저에서 직접 비공개 허브를 조회합니다.";
+      els.metaLine.textContent =
+        "미연결 · 읽기 전용 GitHub PAT를 입력하면 브라우저에서 직접 비공개 허브를 조회합니다.";
       showBanner(els.scopeBanner, "", "");
       showBanner(els.statusBanner, message || "", "");
+      if (restoreFocus && els.tokenInput && els.tokenInput.focus) {
+        els.tokenInput.focus();
+      }
     }
 
     async function githubGetJson(repoSlug, resourcePath, token, signal) {
@@ -216,7 +388,8 @@
       if (!resp.ok) {
         const err = new Error(`GitHub API HTTP ${resp.status}`);
         err.status = resp.status;
-        err.remaining = resp.headers && resp.headers.get ? resp.headers.get("X-RateLimit-Remaining") : null;
+        err.remaining =
+          resp.headers && resp.headers.get ? resp.headers.get("X-RateLimit-Remaining") : null;
         throw err;
       }
       const data = await resp.json();
@@ -249,23 +422,14 @@
       return `GitHub API 요청이 실패했습니다 (HTTP ${err.status}).`;
     }
 
-    function applyStatusFilter() {
-      const selected = els.statusFilter.value;
-      const cards = els.agentGrid.querySelectorAll(".agent-card");
-      for (const card of cards) {
-        const st = (card.dataset && card.dataset.status) || "";
-        card.classList.toggle("hidden", selected !== "all" && st !== selected);
-      }
-    }
-
-    function renderDashboard(model) {
-      els.metaLine.textContent = `갱신: ${model.fetchedAtLabel} · ${model.repoSlug} @ ${model.headSha} · ${model.poolSummary}`;
+    function renderOverviewPanel(model) {
       els.kpiDecisions.textContent = `${model.summary.decisions}건`;
       els.kpiProgress.textContent = `${model.summary.inProgress}건`;
       els.kpiWaiting.textContent = `${model.summary.waiting}건`;
       els.kpiPrs.textContent = model.summary.openWorkPrsLabel;
       els.kpiAgents.textContent = `${model.summary.agents}개`;
 
+      // 1. Decisions (Highest Priority)
       clearChildren(els.decisionsList);
       if (model.decisions.length === 0) {
         els.decisionsList.appendChild(el("p", "empty", "현재 사용자 결정을 기다리는 안건이 없습니다."));
@@ -279,6 +443,272 @@
         }
       }
 
+      // 2. Budget Safety Net Summary (차단/보호/주의 우선 + 미확인 정직 표기)
+      clearChildren(els.overviewBudgetSummary);
+      const counts = model.budgetCounts || Core.summarizeBudgetCounts(model.agents);
+      const pillsRow = el("div", "budget-summary-pills");
+      for (const status of ["차단", "보호", "주의", "미확인", "정상"]) {
+        pillsRow.appendChild(el("span", `badge ${statusClass(status)}`, `${status} ${counts[status]}개`));
+      }
+      els.overviewBudgetSummary.appendChild(pillsRow);
+
+      const restrictedAgents = model.agents.filter(
+        (a) => a.effective === "차단" || a.effective === "보호" || a.effective === "주의"
+      );
+      if (restrictedAgents.length > 0) {
+        for (const agent of restrictedAgents) {
+          const borderCls =
+            agent.effective === "차단"
+              ? "block-border"
+              : agent.effective === "보호"
+              ? "protect-border"
+              : "";
+          const card = el("div", `item-card ${borderCls}`.trim());
+          card.appendChild(
+            el("div", "item-title", `${agent.shortName} (${agent.effective})`)
+          );
+          card.appendChild(
+            el(
+              "div",
+              "item-meta",
+              `${agent.poolAlias} · 5시간 ${agent.window5h} / 주간 ${agent.windowWeekly} · ${agent.evidence}`
+            )
+          );
+          els.overviewBudgetSummary.appendChild(card);
+        }
+      }
+
+      if (counts.미확인 > 0) {
+        els.overviewBudgetSummary.appendChild(
+          el(
+            "div",
+            "notice",
+            `실행 주체 ${model.summary.agents}개 중 ${counts.미확인}개는 예산 상태가 미확인입니다(실시간 계측 불가 항목은 정상으로 추정하지 않음). · ${model.poolSummary}`
+          )
+        );
+      } else if (restrictedAgents.length === 0) {
+        els.overviewBudgetSummary.appendChild(
+          el("p", "empty", `실행 주체 ${model.summary.agents}개 모두 확인된 정상 상태입니다. (${model.poolSummary})`)
+        );
+      }
+
+      // 3. In-Progress Preview
+      clearChildren(els.overviewProgressList);
+      if (model.inProgress.length === 0) {
+        els.overviewProgressList.appendChild(el("p", "empty", "현재 진행 중인 작업이 없습니다."));
+      } else {
+        for (const item of model.inProgress.slice(0, 5)) {
+          const card = el("div", "item-card info-border");
+          card.appendChild(el("div", "item-title", item.task));
+          card.appendChild(
+            el("div", "item-meta", `담당: ${item.owner} · 상태: ${item.state} · 기준: ${item.ref}`)
+          );
+          els.overviewProgressList.appendChild(card);
+        }
+      }
+    }
+
+    function renderTasksPanel(model) {
+      const query = els.taskSearch ? els.taskSearch.value : "";
+      const filteredProgress = model.inProgress.filter((item) =>
+        Core.matchesSearchQuery([item.task, item.ref, item.owner, item.state, item.note], query)
+      );
+      const filteredWaiting = model.waiting.filter((item) =>
+        Core.matchesSearchQuery([item.task, item.owner, item.priority, item.note], query)
+      );
+      const filteredDone = model.recentDone.filter((item) =>
+        Core.matchesSearchQuery([item.date, item.task, item.owner, item.path], query)
+      );
+
+      const showProgress = taskFilter === "all" || taskFilter === "in_progress";
+      const showWaiting = taskFilter === "all" || taskFilter === "waiting";
+      const showDone = taskFilter === "all" || taskFilter === "done";
+
+      setVisible(els.tasksGroupProgress, showProgress);
+      setVisible(els.tasksGroupWaiting, showWaiting);
+      setVisible(els.tasksGroupDone, showDone);
+
+      const totalVisibleMatches =
+        (showProgress ? filteredProgress.length : 0) +
+        (showWaiting ? filteredWaiting.length : 0) +
+        (showDone ? filteredDone.length : 0);
+      const hasQuery = Boolean(String(query || "").trim());
+      setVisible(els.tasksEmptySearch, hasQuery && totalVisibleMatches === 0);
+
+      clearChildren(els.progressBody);
+      if (filteredProgress.length === 0) {
+        const tr = el("tr");
+        const td = el(
+          "td",
+          "empty",
+          hasQuery ? "검색 결과에 해당하는 진행 중 작업이 없습니다." : "진행 중인 작업이 없습니다."
+        );
+        td.colSpan = 5;
+        tr.appendChild(td);
+        els.progressBody.appendChild(tr);
+      } else {
+        for (const item of filteredProgress) {
+          const tr = el("tr");
+          tr.appendChild(tdWithLabel("작업", item.task));
+          tr.appendChild(tdWithLabel("기준 PR / 이슈", codeEl(item.ref)));
+          tr.appendChild(tdWithLabel("대표 담당자", codeEl(item.owner)));
+          tr.appendChild(tdWithLabel("상태", item.state));
+          tr.appendChild(tdWithLabel("비고", item.note));
+          els.progressBody.appendChild(tr);
+        }
+      }
+
+      clearChildren(els.waitingBody);
+      if (filteredWaiting.length === 0) {
+        const tr = el("tr");
+        const td = el(
+          "td",
+          "empty",
+          hasQuery ? "검색 결과에 해당하는 대기 중 작업이 없습니다." : "대기 중인 작업이 없습니다."
+        );
+        td.colSpan = 4;
+        tr.appendChild(td);
+        els.waitingBody.appendChild(tr);
+      } else {
+        for (const item of filteredWaiting) {
+          const tr = el("tr");
+          tr.appendChild(tdWithLabel("작업", item.task));
+          tr.appendChild(tdWithLabel("예정 담당자", codeEl(item.owner)));
+          tr.appendChild(tdWithLabel("우선순위", item.priority));
+          tr.appendChild(tdWithLabel("비고", item.note));
+          els.waitingBody.appendChild(tr);
+        }
+      }
+
+      clearChildren(els.doneBody);
+      if (filteredDone.length === 0) {
+        const tr = el("tr");
+        const td = el(
+          "td",
+          "empty",
+          hasQuery ? "검색 결과에 해당하는 완료 기록이 없습니다." : "최근 완료 기록이 없습니다."
+        );
+        td.colSpan = 4;
+        tr.appendChild(td);
+        els.doneBody.appendChild(tr);
+      } else {
+        for (const item of filteredDone) {
+          const tr = el("tr");
+          tr.appendChild(tdWithLabel("완료일", codeEl(item.date)));
+          tr.appendChild(tdWithLabel("작업", item.task));
+          tr.appendChild(tdWithLabel("담당", codeEl(item.owner)));
+          tr.appendChild(tdWithLabel("결과 경로", codeEl(item.path)));
+          els.doneBody.appendChild(tr);
+        }
+      }
+    }
+
+    function renderPrsPanel(model) {
+      clearChildren(els.prsContainer);
+      if (!model.prs.fetched) {
+        els.prsContainer.appendChild(
+          el(
+            "p",
+            "empty",
+            `오픈 PR을 불러오지 못했습니다 (${model.prs.error}). Pull requests 읽기 권한을 확인하세요.`
+          )
+        );
+        return;
+      }
+
+      if (model.prs.truncated) {
+        els.prsContainer.appendChild(
+          el("div", "notice", "오픈 PR이 100건을 초과해 첫 페이지(최대 100건)만 표시되었습니다.")
+        );
+      }
+
+      const filteredPrs = model.prs.workPrs.filter((pr) => {
+        if (prFilter === "open") return !pr.isDraft;
+        if (prFilter === "draft") return pr.isDraft;
+        return true;
+      });
+
+      if (filteredPrs.length === 0) {
+        els.prsContainer.appendChild(
+          el(
+            "p",
+            "empty",
+            prFilter === "all"
+              ? "현재 열려 있는 일반 작업 PR이 없습니다."
+              : "선택한 상태에 해당하는 일반 작업 PR이 없습니다."
+          )
+        );
+      } else {
+        const wrap = el("div", "table-wrap");
+        const table = el("table", "responsive-table");
+        const thead = el("thead");
+        const hr = el("tr");
+        for (const h of ["PR", "제목", "브랜치", "상태"]) {
+          hr.appendChild(el("th", "", h));
+        }
+        thead.appendChild(hr);
+        table.appendChild(thead);
+
+        const tbody = el("tbody");
+        for (const pr of filteredPrs) {
+          const tr = el("tr");
+          if (pr.url) {
+            const link = el("a", "", `#${pr.number}`);
+            link.href = pr.url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            tr.appendChild(tdWithLabel("PR", link));
+          } else {
+            tr.appendChild(tdWithLabel("PR", `#${pr.number}`));
+          }
+          tr.appendChild(tdWithLabel("제목", pr.title));
+          tr.appendChild(tdWithLabel("브랜치", codeEl(pr.headRefName)));
+          tr.appendChild(tdWithLabel("상태", pr.isDraft ? "Draft" : "Open"));
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        els.prsContainer.appendChild(wrap);
+      }
+
+      if (model.prs.dotPr) {
+        const note = el("div", "dot-note");
+        note.appendChild(doc.createTextNode("전용 수신함 (별도 관리): "));
+        if (model.prs.dotPr.url) {
+          const link = el("a", "", "PR #1");
+          link.href = model.prs.dotPr.url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          note.appendChild(link);
+        } else {
+          note.appendChild(doc.createTextNode("PR #1"));
+        }
+        note.appendChild(doc.createTextNode(` — ${model.prs.dotPr.title} (병합 금지)`));
+        els.prsContainer.appendChild(note);
+      } else if (model.prs.truncated) {
+        els.prsContainer.appendChild(
+          el("div", "dot-note", "전용 수신함 (PR #1): 목록 상한 도달로 미확인")
+        );
+      }
+    }
+
+    function applyStatusFilter() {
+      const selected = els.statusFilter ? els.statusFilter.value : "all";
+      const cards = els.agentGrid.querySelectorAll(".agent-card");
+      let visibleCount = 0;
+      for (const card of cards) {
+        const st = (card.dataset && card.dataset.status) || "";
+        const show = selected === "all" || st === selected;
+        setVisible(card, show);
+        if (show) visibleCount += 1;
+      }
+      setVisible(els.agentsEmptyFilter, cards.length > 0 && visibleCount === 0);
+    }
+
+    function renderAgentsPanel(model) {
+      if (els.agentsPoolMeta) {
+        els.agentsPoolMeta.textContent = `실행 주체 ${model.summary.agents}개 · ${model.poolSummary}`;
+      }
       clearChildren(els.agentGrid);
       for (const agent of model.agents) {
         const card = el("div", "agent-card");
@@ -313,146 +743,41 @@
         els.agentGrid.appendChild(card);
       }
       applyStatusFilter();
+    }
 
-      clearChildren(els.prsContainer);
-      if (!model.prs.fetched) {
-        els.prsContainer.appendChild(
-          el("p", "empty", `오픈 PR을 불러오지 못했습니다 (${model.prs.error}). Pull requests 읽기 권한을 확인하세요.`)
-        );
-      } else {
-        if (model.prs.truncated) {
-          els.prsContainer.appendChild(
-            el("div", "notice", "오픈 PR이 100건을 초과해 첫 페이지(최대 100건)만 표시되었습니다.")
-          );
-        }
-        if (model.prs.workPrs.length === 0) {
-          els.prsContainer.appendChild(el("p", "empty", "현재 열려 있는 일반 작업 PR이 없습니다."));
-        } else {
-          const wrap = el("div", "table-wrap");
-          const table = el("table");
-          const thead = el("thead");
-          const hr = el("tr");
-          for (const h of ["PR", "제목", "브랜치", "상태"]) {
-            hr.appendChild(el("th", "", h));
-          }
-          thead.appendChild(hr);
-          table.appendChild(thead);
-
-          const tbody = el("tbody");
-          for (const pr of model.prs.workPrs) {
-            const tr = el("tr");
-            const tdNum = el("td");
-            if (pr.url) {
-              const link = el("a", "", `#${pr.number}`);
-              link.href = pr.url;
-              link.target = "_blank";
-              link.rel = "noopener noreferrer";
-              tdNum.appendChild(link);
-            } else {
-              tdNum.textContent = `#${pr.number}`;
-            }
-            tr.appendChild(tdNum);
-            tr.appendChild(el("td", "", pr.title));
-            const tdBranch = el("td");
-            tdBranch.appendChild(codeEl(pr.headRefName));
-            tr.appendChild(tdBranch);
-            tr.appendChild(el("td", "", pr.isDraft ? "Draft" : "Open"));
-            tbody.appendChild(tr);
-          }
-          table.appendChild(tbody);
-          wrap.appendChild(table);
-          els.prsContainer.appendChild(wrap);
-        }
-
-        if (model.prs.dotPr) {
-          const note = el("div", "dot-note");
-          note.appendChild(doc.createTextNode("전용 수신함 (별도 관리): "));
-          if (model.prs.dotPr.url) {
-            const link = el("a", "", "PR #1");
-            link.href = model.prs.dotPr.url;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            note.appendChild(link);
-          } else {
-            note.appendChild(doc.createTextNode("PR #1"));
-          }
-          note.appendChild(doc.createTextNode(` — ${model.prs.dotPr.title} (병합 금지)`));
-          els.prsContainer.appendChild(note);
+    function updateTabBadges(model) {
+      if (els.badges.overview) {
+        els.badges.overview.textContent = String(model.summary.decisions);
+        els.badges.overview.classList.toggle("alert", model.summary.decisions > 0);
+      }
+      if (els.badges.tasks) {
+        els.badges.tasks.textContent = String(model.summary.inProgress);
+      }
+      if (els.badges.prs) {
+        if (!model.prs.fetched) {
+          els.badges.prs.textContent = "미조회";
         } else if (model.prs.truncated) {
-          els.prsContainer.appendChild(
-            el("div", "dot-note", "전용 수신함 (PR #1): 목록 상한 도달로 미확인")
-          );
+          els.badges.prs.textContent = `${model.prs.workPrs.length}+`;
+        } else {
+          els.badges.prs.textContent = String(model.prs.workPrs.length);
         }
       }
-
-      clearChildren(els.progressBody);
-      if (model.inProgress.length === 0) {
-        const tr = el("tr");
-        const td = el("td", "empty", "진행 중인 작업이 없습니다.");
-        td.colSpan = 5;
-        tr.appendChild(td);
-        els.progressBody.appendChild(tr);
-      } else {
-        for (const item of model.inProgress) {
-          const tr = el("tr");
-          tr.appendChild(el("td", "", item.task));
-          const tdRef = el("td");
-          tdRef.appendChild(codeEl(item.ref));
-          tr.appendChild(tdRef);
-          const tdOwner = el("td");
-          tdOwner.appendChild(codeEl(item.owner));
-          tr.appendChild(tdOwner);
-          tr.appendChild(el("td", "", item.state));
-          tr.appendChild(el("td", "", item.note));
-          els.progressBody.appendChild(tr);
-        }
+      if (els.badges.agents) {
+        els.badges.agents.textContent = String(model.summary.agents);
       }
+    }
 
-      clearChildren(els.waitingBody);
-      if (model.waiting.length === 0) {
-        const tr = el("tr");
-        const td = el("td", "empty", "대기 중인 작업이 없습니다.");
-        td.colSpan = 4;
-        tr.appendChild(td);
-        els.waitingBody.appendChild(tr);
-      } else {
-        for (const item of model.waiting) {
-          const tr = el("tr");
-          tr.appendChild(el("td", "", item.task));
-          const tdOwner = el("td");
-          tdOwner.appendChild(codeEl(item.owner));
-          tr.appendChild(tdOwner);
-          tr.appendChild(el("td", "", item.priority));
-          tr.appendChild(el("td", "", item.note));
-          els.waitingBody.appendChild(tr);
-        }
-      }
-
-      clearChildren(els.doneBody);
-      if (model.recentDone.length === 0) {
-        const tr = el("tr");
-        const td = el("td", "empty", "최근 완료 기록이 없습니다.");
-        td.colSpan = 4;
-        tr.appendChild(td);
-        els.doneBody.appendChild(tr);
-      } else {
-        for (const item of model.recentDone) {
-          const tr = el("tr");
-          const tdDate = el("td");
-          tdDate.appendChild(codeEl(item.date));
-          tr.appendChild(tdDate);
-          tr.appendChild(el("td", "", item.task));
-          const tdOwner = el("td");
-          tdOwner.appendChild(codeEl(item.owner));
-          tr.appendChild(tdOwner);
-          const tdPath = el("td");
-          tdPath.appendChild(codeEl(item.path));
-          tr.appendChild(tdPath);
-          els.doneBody.appendChild(tr);
-        }
-      }
-
-      els.dashboardContent.classList.remove("hidden");
+    function renderDashboard(model) {
+      currentModel = model;
+      els.metaLine.textContent = `갱신: ${model.fetchedAtLabel} · ${model.repoSlug} @ ${model.headSha} · ${model.poolSummary}`;
+      updateTabBadges(model);
+      renderOverviewPanel(model);
+      renderTasksPanel(model);
+      renderPrsPanel(model);
+      renderAgentsPanel(model);
+      setVisible(els.dashboardContent, true);
+      setAuthExpanded(false);
+      setActiveTab(activeTab);
       syncAuthControls();
     }
 
@@ -513,7 +838,8 @@
           Core.findSensitiveLeak(matrixMd) ||
           Core.findSensitiveLeak(budgetRaw);
         if (sourceLeak) {
-          els.dashboardContent.classList.add("hidden");
+          clearAllDashboardDom();
+          setAuthExpanded(true);
           syncAuthControls();
           showBanner(
             els.statusBanner,
@@ -550,7 +876,8 @@
             openPrs.map((p) => `${p.title || ""} ${(p.head && p.head.ref) || ""}`).join("\n")
           );
           if (prLeak) {
-            els.dashboardContent.classList.add("hidden");
+            clearAllDashboardDom();
+            setAuthExpanded(true);
             syncAuthControls();
             showBanner(
               els.statusBanner,
@@ -573,7 +900,8 @@
                 `${(dotPrFallback && dotPrFallback.title) || ""} ${(dotPrFallback && dotPrFallback.head && dotPrFallback.head.ref) || ""}`
               );
               if (dotLeak) {
-                els.dashboardContent.classList.add("hidden");
+                clearAllDashboardDom();
+                setAuthExpanded(true);
                 syncAuthControls();
                 showBanner(
                   els.statusBanner,
@@ -619,7 +947,8 @@
         if (isStale()) {
           return;
         }
-        els.dashboardContent.classList.add("hidden");
+        clearAllDashboardDom();
+        setAuthExpanded(true);
         syncAuthControls();
         showBanner(els.statusBanner, describeApiError(err), "error");
       } finally {
@@ -634,6 +963,97 @@
       }
     }
 
+    // Tab clicks & keyboard navigation (ArrowLeft/ArrowRight/Home/End)
+    for (const key of TAB_ORDER) {
+      const tabBtn = els.tabs[key];
+      if (!tabBtn) continue;
+      tabBtn.addEventListener("click", function () {
+        setActiveTab(key);
+      });
+    }
+
+    if (els.tabList) {
+      els.tabList.addEventListener("keydown", function (ev) {
+        const idx = TAB_ORDER.indexOf(activeTab);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (ev.key === "ArrowRight") {
+          nextIdx = (idx + 1) % TAB_ORDER.length;
+        } else if (ev.key === "ArrowLeft") {
+          nextIdx = (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
+        } else if (ev.key === "Home") {
+          nextIdx = 0;
+        } else if (ev.key === "End") {
+          nextIdx = TAB_ORDER.length - 1;
+        }
+        if (nextIdx !== -1) {
+          if (ev.preventDefault) ev.preventDefault();
+          setActiveTab(TAB_ORDER[nextIdx], { focusTab: true });
+        }
+      });
+    }
+
+    // KPI button navigation + destination focus
+    if (els.kpiBtns.decisions) {
+      els.kpiBtns.decisions.addEventListener("click", function () {
+        setActiveTab("overview", { focusTarget: els.decisionsHeading });
+      });
+    }
+    if (els.kpiBtns.progress) {
+      els.kpiBtns.progress.addEventListener("click", function () {
+        setTaskFilter("in_progress");
+        setActiveTab("tasks", { focusTarget: els.tasksHeading });
+      });
+    }
+    if (els.kpiBtns.waiting) {
+      els.kpiBtns.waiting.addEventListener("click", function () {
+        setTaskFilter("waiting");
+        setActiveTab("tasks", { focusTarget: els.tasksHeading });
+      });
+    }
+    if (els.kpiBtns.prs) {
+      els.kpiBtns.prs.addEventListener("click", function () {
+        setActiveTab("prs", { focusTarget: els.prsHeading });
+      });
+    }
+    if (els.kpiBtns.agents) {
+      els.kpiBtns.agents.addEventListener("click", function () {
+        setActiveTab("agents", { focusTarget: els.agentsHeading });
+      });
+    }
+
+    if (els.jumpAgentsBtn) {
+      els.jumpAgentsBtn.addEventListener("click", function () {
+        setActiveTab("agents", { focusTarget: els.agentsHeading });
+      });
+    }
+    if (els.jumpTasksBtn) {
+      els.jumpTasksBtn.addEventListener("click", function () {
+        setTaskFilter("in_progress");
+        setActiveTab("tasks", { focusTarget: els.tasksHeading });
+      });
+    }
+
+    for (const btn of taskFilterBtns) {
+      btn.addEventListener("click", function () {
+        setTaskFilter(btn.dataset.taskFilter);
+      });
+    }
+
+    for (const btn of prFilterBtns) {
+      btn.addEventListener("click", function () {
+        setPrFilter(btn.dataset.prFilter);
+      });
+    }
+
+    if (els.taskSearch) {
+      els.taskSearch.addEventListener("input", function () {
+        if (currentModel) {
+          renderTasksPanel(currentModel);
+        }
+      });
+    }
+
     els.authForm.addEventListener("submit", function (ev) {
       ev.preventDefault();
       const repoInput = els.repoInput.value.trim() || Core.DEFAULT_REPO;
@@ -646,6 +1066,8 @@
         showBanner(els.statusBanner, "GitHub Fine-grained Read-only PAT를 입력하세요.", "error");
         return;
       }
+      abortInFlightRequests();
+      clearAllDashboardDom();
       currentRepoSlug = repoInput;
       memoryToken = tokenVal;
       els.tokenInput.value = "";
@@ -670,8 +1092,17 @@
       loadDashboard();
     });
 
+    if (els.authToggleBtn) {
+      els.authToggleBtn.addEventListener("click", function () {
+        setAuthExpanded(!authExpanded);
+        if (authExpanded && els.tokenInput && els.tokenInput.focus) {
+          els.tokenInput.focus();
+        }
+      });
+    }
+
     els.disconnectBtn.addEventListener("click", function () {
-      wipeTokenAndState("연결을 해제하고 브라우저 메모리 및 세션에서 토큰을 삭제했습니다.");
+      wipeTokenAndState("연결을 해제하고 브라우저 메모리 및 세션에서 토큰을 삭제했습니다.", true);
     });
 
     els.themeBtn.addEventListener("click", function () {
@@ -704,12 +1135,16 @@
       wipeTokenAndState,
       getActiveToken,
       syncAuthControls,
+      setActiveTab,
+      getActiveTab: () => activeTab,
+      getModel: () => currentModel,
     };
   }
 
   return {
     SESSION_TOKEN_KEY,
     SESSION_REPO_KEY,
+    TAB_ORDER,
     initDashboardApp,
   };
 });

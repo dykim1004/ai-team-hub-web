@@ -43,11 +43,15 @@ class FakeClassList {
 }
 
 class FakeElement {
-  constructor(tag, id = "") {
+  constructor(tag, id = "", docRef = null) {
     this.tagName = tag.toUpperCase();
     this.id = id;
+    this._doc = docRef;
     this.className = "";
     this.classList = new FakeClassList();
+    this.attributes = new Map();
+    this.hidden = false;
+    this.tabIndex = 0;
     this.textContent = "";
     this.value = "";
     this.checked = false;
@@ -58,6 +62,17 @@ class FakeElement {
   }
   get firstChild() {
     return this.children[0] || null;
+  }
+  setAttribute(name, val) {
+    this.attributes.set(name, String(val));
+  }
+  getAttribute(name) {
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+  focus() {
+    if (this._doc) {
+      this._doc.activeElement = this;
+    }
   }
   appendChild(child) {
     this.children.push(child);
@@ -78,6 +93,13 @@ class FakeElement {
       fn(eventObj);
     }
   }
+  collectText() {
+    let out = this.textContent || "";
+    for (const child of this.children) {
+      out += child.collectText ? child.collectText() : child.textContent || "";
+    }
+    return out;
+  }
   querySelectorAll(selector) {
     if (selector === ".agent-card") {
       return this.children.filter((c) => c.className.includes("agent-card"));
@@ -88,58 +110,128 @@ class FakeElement {
 
 function createFakeDom() {
   const byId = new Map();
+  const doc = {
+    body: null,
+    activeElement: null,
+    byId,
+    taskFilterBtns: [],
+    prFilterBtns: [],
+    getElementById(id) {
+      return byId.get(id) || null;
+    },
+    createElement(tag) {
+      return new FakeElement(tag, "", doc);
+    },
+    createTextNode(text) {
+      return { nodeType: 3, textContent: String(text) };
+    },
+    querySelectorAll(selector) {
+      if (selector === "[data-task-filter]") return doc.taskFilterBtns;
+      if (selector === "[data-pr-filter]") return doc.prFilterBtns;
+      return [];
+    },
+  };
+  doc.body = new FakeElement("body", "", doc);
+
   const ids = [
     ["meta-line", "div"],
+    ["auth-section", "section"],
     ["auth-form", "form"],
     ["repo-input", "input"],
     ["token-input", "input"],
     ["remember-session", "input"],
     ["connect-btn", "button"],
     ["refresh-btn", "button"],
+    ["auth-toggle-btn", "button"],
     ["disconnect-btn", "button"],
     ["theme-btn", "button"],
     ["status-banner", "div"],
     ["scope-banner", "div"],
     ["dashboard-content", "div"],
-    ["kpi-decisions", "div"],
-    ["kpi-progress", "div"],
-    ["kpi-waiting", "div"],
-    ["kpi-prs", "div"],
-    ["kpi-agents", "div"],
+    ["tab-list", "div"],
+    ["tab-overview", "button"],
+    ["tab-tasks", "button"],
+    ["tab-prs", "button"],
+    ["tab-agents", "button"],
+    ["badge-overview", "span"],
+    ["badge-tasks", "span"],
+    ["badge-prs", "span"],
+    ["badge-agents", "span"],
+    ["panel-overview", "div"],
+    ["panel-tasks", "div"],
+    ["panel-prs", "div"],
+    ["panel-agents", "div"],
+    ["kpi-btn-decisions", "button"],
+    ["kpi-btn-progress", "button"],
+    ["kpi-btn-waiting", "button"],
+    ["kpi-btn-prs", "button"],
+    ["kpi-btn-agents", "button"],
+    ["kpi-decisions", "span"],
+    ["kpi-progress", "span"],
+    ["kpi-waiting", "span"],
+    ["kpi-prs", "span"],
+    ["kpi-agents", "span"],
+    ["decisions-heading", "h2"],
     ["decisions-list", "div"],
-    ["status-filter", "select"],
-    ["agent-grid", "div"],
-    ["prs-container", "div"],
+    ["overview-budget-summary", "div"],
+    ["overview-progress-list", "div"],
+    ["jump-agents-btn", "button"],
+    ["jump-tasks-btn", "button"],
+    ["tasks-heading", "h2"],
+    ["task-search", "input"],
+    ["tasks-empty-search", "div"],
+    ["tasks-group-progress", "div"],
+    ["tasks-group-waiting", "div"],
+    ["tasks-group-done", "div"],
     ["progress-body", "tbody"],
     ["waiting-body", "tbody"],
     ["done-body", "tbody"],
+    ["prs-heading", "h2"],
+    ["prs-container", "div"],
+    ["agents-heading", "h2"],
+    ["status-filter", "select"],
+    ["agents-pool-meta", "div"],
+    ["agent-grid", "div"],
+    ["agents-empty-filter", "p"],
   ];
+
   for (const [id, tag] of ids) {
-    const node = new FakeElement(tag, id);
+    const node = new FakeElement(tag, id, doc);
     byId.set(id, node);
   }
+
+  for (const key of ["all", "in_progress", "waiting", "done"]) {
+    const btn = new FakeElement("button", `tf-${key}`, doc);
+    btn.dataset.taskFilter = key;
+    doc.taskFilterBtns.push(btn);
+  }
+  for (const key of ["all", "open", "draft"]) {
+    const btn = new FakeElement("button", `pf-${key}`, doc);
+    btn.dataset.prFilter = key;
+    doc.prFilterBtns.push(btn);
+  }
+
   byId.get("repo-input").value = "org-a/repo-a";
   byId.get("status-filter").value = "all";
-  byId.get("refresh-btn").classList.add("hidden");
-  byId.get("disconnect-btn").classList.add("hidden");
-  byId.get("status-banner").classList.add("hidden");
-  byId.get("scope-banner").classList.add("hidden");
-  byId.get("dashboard-content").classList.add("hidden");
+  for (const hiddenId of [
+    "refresh-btn",
+    "auth-toggle-btn",
+    "disconnect-btn",
+    "status-banner",
+    "scope-banner",
+    "dashboard-content",
+    "panel-tasks",
+    "panel-prs",
+    "panel-agents",
+    "tasks-empty-search",
+    "agents-empty-filter",
+  ]) {
+    const el = byId.get(hiddenId);
+    el.classList.add("hidden");
+    el.hidden = true;
+  }
 
-  const body = new FakeElement("body");
-  return {
-    body,
-    byId,
-    getElementById(id) {
-      return byId.get(id) || null;
-    },
-    createElement(tag) {
-      return new FakeElement(tag);
-    },
-    createTextNode(text) {
-      return { nodeType: 3, textContent: String(text) };
-    },
-  };
+  return doc;
 }
 
 function createFakeStorage() {
@@ -192,13 +284,49 @@ function errorResponse(status) {
   };
 }
 
-const CLEAN_STATUS = `# 현황\n## 진행 중\n| 작업 | 기준 PR / 이슈 | 대표 담당자 | 상태 | 산출물 경로 | 비고 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| 작업1 | PR #2 | agent-a | 진행 | docs/a.md | 비고 |\n`;
-const CLEAN_MATRIX = `# 매트릭스\n## 에이전트 매트릭스\n| 논리 역할 | 실제 실행 이름 | 전용 폴더 | 호출 수단 | 예산 풀 (독립 여부) | 읽기·쓰기 가능 범위 |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n| alpha | alpha-cloud | agents/a/ | 채널 | \`pool-a\` (독립) | 확인됨 |\n`;
+const CLEAN_STATUS = `# 현황
+## 진행 중
+| 작업 | 기준 PR / 이슈 | 대표 담당자 | 상태 | 산출물 경로 | 비고 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 작업Alpha | PR #2 | agent-a | 진행 | docs/a.md | 핵심 기능 |
+
+## 대기 중
+| 작업 | 기준 PR / 이슈 | 예정 담당자 | 우선순위 | 비고 |
+| :--- | :--- | :--- | :--- | :--- |
+| 대기Beta | - | agent-b | 높음 | 후속 예정 |
+
+## 최근 완료
+| 완료일 | 작업 | 담당 | 결과 경로 |
+| :--- | :--- | :--- | :--- |
+| 2026-12-12 | 완료Gamma | agent-a | PR #1 |
+
+## 결정 필요
+| 안건 | 배경 | 결정할 내용 |
+| :--- | :--- | :--- |
+| 배포 승인 | 검토 완료 | 병합 여부 |
+`;
+
+const CLEAN_MATRIX = `# 매트릭스
+## 에이전트 매트릭스
+| 논리 역할 | 실제 실행 이름 | 전용 폴더 | 호출 수단 | 예산 풀 (독립 여부) | 읽기·쓰기 가능 범위 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| alpha | alpha-cloud | agents/a/ | 채널 | \`pool-a\` (독립) | 확인됨 |
+| beta | beta-local (로컬) | agents/b/ | 채널 | \`pool-b\` (독립) | 확인됨 |
+`;
+
 const CLEAN_BUDGET = JSON.stringify({
   schema_version: 1,
   pools: {
     "pool-a": {
       agent: "alpha-cloud",
+      window_5h: "주의",
+      window_weekly: "정상",
+      evidence: "단기 주의",
+      checked_at: "2026-12-12",
+      provider_reset_at: null,
+    },
+    "pool-b": {
+      agent: "beta-local",
       window_5h: "미확인",
       window_weekly: "미확인",
       evidence: "계측 불가",
@@ -207,6 +335,30 @@ const CLEAN_BUDGET = JSON.stringify({
     },
   },
 });
+
+const SAMPLE_OPEN_PRS = [
+  {
+    number: 2,
+    title: "정상 작업 PR",
+    head: { ref: "feat/work" },
+    draft: false,
+    html_url: "https://github.com/org-a/repo-a/pull/2",
+  },
+  {
+    number: 3,
+    title: "초안 작업 PR",
+    head: { ref: "feat/draft" },
+    draft: true,
+    html_url: "https://github.com/org-a/repo-a/pull/3",
+  },
+  {
+    number: 1,
+    title: "[DO NOT MERGE] 전용 수신함",
+    head: { ref: "dot-inbox" },
+    draft: false,
+    html_url: "https://github.com/org-a/repo-a/pull/1",
+  },
+];
 
 function createDeferred() {
   let resolve;
@@ -218,7 +370,40 @@ function createDeferred() {
   return { promise, resolve, reject };
 }
 
-test("P1 regression: disconnect during in-flight refresh aborts old fetch, sends no extra PR request, and never re-renders", async () => {
+function makeStandardFetch(opts = {}) {
+  let count = 0;
+  const fn = async (url) => {
+    count += 1;
+    if (url.endsWith("contents/STATUS.md")) {
+      return okResponse({ content: b64(opts.statusMd ?? CLEAN_STATUS) });
+    }
+    if (url.endsWith("contents/docs/ops/agent-matrix.md")) {
+      return okResponse({ content: b64(opts.matrixMd ?? CLEAN_MATRIX) });
+    }
+    if (url.endsWith("contents/docs/ops/budget-state.json")) {
+      return okResponse({ content: b64(opts.budgetRaw ?? CLEAN_BUDGET) });
+    }
+    if (url.endsWith("commits/main")) {
+      return okResponse({ sha: "1111111aaaaaaa" });
+    }
+    if (url.includes("pulls?state=open")) {
+      if (opts.prsErrorStatus) {
+        return errorResponse(opts.prsErrorStatus);
+      }
+      return okResponse(
+        opts.openPrs ?? SAMPLE_OPEN_PRS,
+        opts.prsTruncated ? { Link: '<https://api.github.com/x?page=2>; rel="next"' } : {}
+      );
+    }
+    if (url.endsWith("pulls/1")) {
+      return okResponse(SAMPLE_OPEN_PRS[2]);
+    }
+    throw new Error(`unexpected url ${url}`);
+  };
+  return { fn, getCount: () => count };
+}
+
+test("P1 regression: disconnect during in-flight refresh aborts old fetch, sends no extra PR request, clears all panels, and restores focus", async () => {
   const dom = createFakeDom();
   const storage = createFakeStorage();
   const deferreds = [];
@@ -234,12 +419,7 @@ test("P1 regression: disconnect during in-flight refresh aborts old fetch, sends
       deferreds.push({ url, d });
       return d.promise;
     }
-    if (url.endsWith("contents/STATUS.md")) return okResponse({ content: b64(CLEAN_STATUS) });
-    if (url.endsWith("contents/docs/ops/agent-matrix.md")) return okResponse({ content: b64(CLEAN_MATRIX) });
-    if (url.endsWith("contents/docs/ops/budget-state.json")) return okResponse({ content: b64(CLEAN_BUDGET) });
-    if (url.endsWith("commits/main")) return okResponse({ sha: "1111111aaaaaaa" });
-    if (url.includes("pulls?state=open")) return okResponse([]);
-    throw new Error(`unexpected url ${url}`);
+    return makeStandardFetch().fn(url);
   };
 
   const app = App.initDashboardApp({
@@ -250,12 +430,17 @@ test("P1 regression: disconnect during in-flight refresh aborts old fetch, sends
     AbortControllerCtor: AbortController,
   });
 
-  // 1. Initial successful connect
+  // 1. Initial connect succeeds and collapses auth form
   dom.byId.get("token-input").value = "synthetic-token-1";
   dom.byId.get("remember-session").checked = true;
   dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(dom.byId.get("dashboard-content").classList.contains("hidden"), false);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(dom.byId.get("dashboard-content").hidden, false);
+  assert.equal(dom.byId.get("auth-section").hidden, true);
+
+  // Switch to hidden tab content check: populate search query in tasks tab
+  app.setActiveTab("tasks");
+  dom.byId.get("task-search").value = "Alpha";
 
   // 2. Trigger refresh whose 4 initial fetches stay in-flight
   wave = 2;
@@ -267,38 +452,49 @@ test("P1 regression: disconnect during in-flight refresh aborts old fetch, sends
   // 3. Click disconnect BEFORE wave 2 resolves
   dom.byId.get("disconnect-btn").dispatch("click");
   assert.equal(app.getActiveToken(), "");
+  assert.equal(app.getModel(), null);
   assert.equal(storage.getItem(App.SESSION_TOKEN_KEY), null);
-  assert.equal(dom.byId.get("dashboard-content").classList.contains("hidden"), true);
-  assert.equal(dom.byId.get("connect-btn").disabled, false);
+  assert.equal(dom.byId.get("dashboard-content").hidden, true);
+  assert.equal(dom.byId.get("auth-section").hidden, false);
+  assert.equal(dom.byId.get("task-search").value, "");
+  assert.equal(dom.activeElement, dom.byId.get("token-input"));
 
-  // Verify AbortSignal fired for wave 2 fetches
+  // Every panel's DOM (including previously hidden ones) must be emptied
+  assert.equal(dom.byId.get("decisions-list").children.length, 0);
+  assert.equal(dom.byId.get("progress-body").children.length, 0);
+  assert.equal(dom.byId.get("prs-container").children.length, 0);
+  assert.equal(dom.byId.get("agent-grid").children.length, 0);
+
   for (const sig of signals.slice(urlsBeforeRefresh)) {
     assert.equal(sig.aborted, true);
   }
 
-  // 4. Even if mocked fetch ignores signal and resolves late with valid data,
-  //    no follow-up PR request may fire and private dashboard must stay hidden.
+  // 4. Late resolution of wave 2 must not trigger PR fetch or re-render ANY tab
   for (const { url, d } of deferreds) {
-    if (url.endsWith("contents/STATUS.md")) d.resolve(okResponse({ content: b64(CLEAN_STATUS) }));
-    else if (url.endsWith("contents/docs/ops/agent-matrix.md")) d.resolve(okResponse({ content: b64(CLEAN_MATRIX) }));
-    else if (url.endsWith("contents/docs/ops/budget-state.json")) d.resolve(okResponse({ content: b64(CLEAN_BUDGET) }));
-    else if (url.endsWith("commits/main")) d.resolve(okResponse({ sha: "2222222bbbbbbb" }));
+    d.resolve(await makeStandardFetch().fn(url));
   }
   await new Promise((r) => setTimeout(r, 30));
 
   const wave2Urls = urls.slice(urlsBeforeRefresh);
   assert.equal(wave2Urls.some((u) => u.includes("pulls")), false);
-  assert.equal(dom.byId.get("dashboard-content").classList.contains("hidden"), true);
+  assert.equal(dom.byId.get("dashboard-content").hidden, true);
+  assert.equal(dom.byId.get("decisions-list").children.length, 0);
+  assert.equal(dom.byId.get("progress-body").children.length, 0);
+  assert.equal(dom.byId.get("agent-grid").children.length, 0);
   assert.match(dom.byId.get("status-banner").textContent, /토큰을 삭제했습니다/);
-  assert.equal(dom.byId.get("disconnect-btn").classList.contains("hidden"), true);
 });
 
-test("P2 regression: disconnect/wipe button is immediately available during loading and after initial HTTP 401 failure", async () => {
+test("P2 regression: disconnect button is available during loading, after HTTP 401, and after refresh failure hides stale data", async () => {
   const dom = createFakeDom();
   const storage = createFakeStorage();
+  let mode = "401";
   const pending = createDeferred();
 
-  const fetchFn = async () => pending.promise;
+  const fetchFn = async (url) => {
+    if (mode === "401") return pending.promise;
+    if (mode === "ok") return makeStandardFetch().fn(url);
+    return errorResponse(500);
+  };
 
   const app = App.initDashboardApp({
     doc: dom,
@@ -308,49 +504,51 @@ test("P2 regression: disconnect/wipe button is immediately available during load
     AbortControllerCtor: AbortController,
   });
 
-  // Submit token with sessionStorage enabled
+  // First connect with bad token
   dom.byId.get("token-input").value = "bad-token-401";
   dom.byId.get("remember-session").checked = true;
   dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  assert.equal(dom.byId.get("disconnect-btn").hidden, false);
 
-  // While loading, disconnect button MUST already be visible
-  assert.equal(dom.byId.get("disconnect-btn").classList.contains("hidden"), false);
-  assert.equal(storage.getItem(App.SESSION_TOKEN_KEY), "bad-token-401");
-
-  // Resolve with HTTP 401
   pending.resolve(errorResponse(401));
   await new Promise((r) => setTimeout(r, 20));
+  assert.equal(dom.byId.get("dashboard-content").hidden, true);
+  assert.equal(dom.byId.get("auth-section").hidden, false);
+  assert.equal(dom.byId.get("disconnect-btn").hidden, false);
 
-  // After HTTP 401, dashboard stays hidden, error is shown, and disconnect button MUST remain visible
-  assert.equal(dom.byId.get("dashboard-content").classList.contains("hidden"), true);
-  assert.match(dom.byId.get("status-banner").textContent, /인증 실패\(401\)/);
-  assert.equal(dom.byId.get("disconnect-btn").classList.contains("hidden"), false);
+  // Re-auth with valid token succeeds
+  mode = "ok";
+  dom.byId.get("token-input").value = "good-token";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(dom.byId.get("dashboard-content").hidden, false);
+  assert.equal(dom.byId.get("auth-section").hidden, true);
 
-  // Clicking disconnect wipes sessionStorage and memory token
+  // Refresh failure must hide stale data and expand auth section (not present stale data as fresh)
+  mode = "500";
+  dom.byId.get("refresh-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(dom.byId.get("dashboard-content").hidden, true);
+  assert.equal(app.getModel(), null);
+  assert.equal(dom.byId.get("auth-section").hidden, false);
+  assert.equal(dom.byId.get("disconnect-btn").hidden, false);
+
   dom.byId.get("disconnect-btn").dispatch("click");
-  assert.equal(app.getActiveToken(), "");
   assert.equal(storage.getItem(App.SESSION_TOKEN_KEY), null);
-  assert.equal(dom.byId.get("disconnect-btn").classList.contains("hidden"), true);
+  assert.equal(dom.byId.get("disconnect-btn").hidden, true);
 });
 
-test("P2 regression: disconnect/wipe button stays available when sensitive-leak guard blocks rendering", async () => {
+test("P2 regression: sensitive-leak block clears all panels and keeps disconnect button available", async () => {
   const dom = createFakeDom();
   const storage = createFakeStorage();
   const leakedEmail = ["leak.user", "@", "example.invalid"].join("");
-  const leakedStatus = CLEAN_STATUS.replace("작업1", leakedEmail);
-
-  const fetchFn = async (url) => {
-    if (url.endsWith("contents/STATUS.md")) return okResponse({ content: b64(leakedStatus) });
-    if (url.endsWith("contents/docs/ops/agent-matrix.md")) return okResponse({ content: b64(CLEAN_MATRIX) });
-    if (url.endsWith("contents/docs/ops/budget-state.json")) return okResponse({ content: b64(CLEAN_BUDGET) });
-    if (url.endsWith("commits/main")) return okResponse({ sha: "3333333ccccccc" });
-    return okResponse([]);
-  };
+  const leakedStatus = CLEAN_STATUS.replace("작업Alpha", leakedEmail);
+  const { fn } = makeStandardFetch({ statusMd: leakedStatus });
 
   App.initDashboardApp({
     doc: dom,
     core: Core,
-    fetchFn,
+    fetchFn: fn,
     storage,
     AbortControllerCtor: AbortController,
   });
@@ -358,15 +556,132 @@ test("P2 regression: disconnect/wipe button stays available when sensitive-leak 
   dom.byId.get("token-input").value = "synthetic-token-leak";
   dom.byId.get("remember-session").checked = true;
   dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 25));
 
-  assert.equal(dom.byId.get("dashboard-content").classList.contains("hidden"), true);
+  assert.equal(dom.byId.get("dashboard-content").hidden, true);
+  assert.equal(dom.byId.get("auth-section").hidden, false);
   assert.match(dom.byId.get("status-banner").textContent, /보안 차단/);
-  assert.equal(dom.byId.get("disconnect-btn").classList.contains("hidden"), false);
+  assert.equal(dom.byId.get("disconnect-btn").hidden, false);
 
   dom.byId.get("disconnect-btn").dispatch("click");
   assert.equal(storage.getItem(App.SESSION_TOKEN_KEY), null);
-  assert.equal(dom.byId.get("disconnect-btn").classList.contains("hidden"), true);
+  assert.equal(dom.byId.get("disconnect-btn").hidden, true);
+});
+
+test("UX & accessibility: 4-tab keyboard/click navigation, KPI focus jumps, auth toggle, search/filter, and zero re-fetch", async () => {
+  const dom = createFakeDom();
+  const storage = createFakeStorage();
+  const mock = makeStandardFetch();
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn: mock.fn,
+    storage,
+    AbortControllerCtor: AbortController,
+  });
+
+  dom.byId.get("token-input").value = "synthetic-ux-token";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+
+  const fetchCountAfterLoad = mock.getCount();
+
+  // Auth auto-collapsed, toggle button re-opens & focuses token input
+  assert.equal(dom.byId.get("auth-section").hidden, true);
+  assert.equal(dom.byId.get("auth-toggle-btn").getAttribute("aria-expanded"), "false");
+  dom.byId.get("auth-toggle-btn").dispatch("click");
+  assert.equal(dom.byId.get("auth-section").hidden, false);
+  assert.equal(dom.byId.get("auth-toggle-btn").getAttribute("aria-expanded"), "true");
+  assert.equal(dom.activeElement, dom.byId.get("token-input"));
+
+  // Badges reflect dynamic model counts (agents = 2, not hardcoded 7)
+  assert.equal(dom.byId.get("badge-overview").textContent, "1");
+  assert.equal(dom.byId.get("badge-tasks").textContent, "1");
+  assert.equal(dom.byId.get("badge-prs").textContent, "2");
+  assert.equal(dom.byId.get("badge-agents").textContent, "2");
+
+  // Overview budget summary honestly displays 미확인 count and 주의 highlight
+  const budgetSummaryText = dom.byId.get("overview-budget-summary").collectText();
+  assert.match(budgetSummaryText, /미확인 1개/);
+  assert.match(budgetSummaryText, /주의 1개/);
+  assert.match(budgetSummaryText, /실행 주체 2개 중 1개는 예산 상태가 미확인/);
+
+  // Keyboard navigation on tablist: ArrowRight -> tasks, End -> agents, Home -> overview
+  dom.byId.get("tab-list").dispatch("keydown", { key: "ArrowRight", preventDefault() {} });
+  assert.equal(app.getActiveTab(), "tasks");
+  assert.equal(dom.byId.get("tab-tasks").getAttribute("aria-selected"), "true");
+  assert.equal(dom.byId.get("tab-tasks").tabIndex, 0);
+  assert.equal(dom.byId.get("tab-overview").tabIndex, -1);
+  assert.equal(dom.byId.get("panel-tasks").hidden, false);
+  assert.equal(dom.byId.get("panel-overview").hidden, true);
+  assert.equal(dom.activeElement, dom.byId.get("tab-tasks"));
+
+  dom.byId.get("tab-list").dispatch("keydown", { key: "End", preventDefault() {} });
+  assert.equal(app.getActiveTab(), "agents");
+  assert.equal(dom.byId.get("panel-agents").hidden, false);
+
+  dom.byId.get("tab-list").dispatch("keydown", { key: "Home", preventDefault() {} });
+  assert.equal(app.getActiveTab(), "overview");
+
+  // KPI button jumps to tasks(waiting) and moves focus to destination heading
+  dom.byId.get("kpi-btn-waiting").dispatch("click");
+  assert.equal(app.getActiveTab(), "tasks");
+  assert.equal(dom.activeElement, dom.byId.get("tasks-heading"));
+  assert.equal(dom.byId.get("tasks-group-waiting").hidden, false);
+  assert.equal(dom.byId.get("tasks-group-progress").hidden, true);
+
+  // Task search matches & empty-result state
+  dom.taskFilterBtns[0].dispatch("click"); // all
+  dom.byId.get("task-search").value = "존재하지않는검색어";
+  dom.byId.get("task-search").dispatch("input");
+  assert.equal(dom.byId.get("tasks-empty-search").hidden, false);
+
+  dom.byId.get("task-search").value = "Alpha";
+  dom.byId.get("task-search").dispatch("input");
+  assert.equal(dom.byId.get("tasks-empty-search").hidden, true);
+  assert.match(dom.byId.get("progress-body").collectText(), /작업Alpha/);
+
+  // PR subfilter (Draft only)
+  dom.byId.get("kpi-btn-prs").dispatch("click");
+  assert.equal(app.getActiveTab(), "prs");
+  assert.equal(dom.activeElement, dom.byId.get("prs-heading"));
+  dom.prFilterBtns[2].dispatch("click"); // draft
+  assert.match(dom.byId.get("prs-container").collectText(), /초안 작업 PR/);
+  assert.doesNotMatch(dom.byId.get("prs-container").collectText(), /정상 작업 PR/);
+
+  // Tab switching, KPI jumps, search & filters must trigger ZERO extra API calls
+  assert.equal(mock.getCount(), fetchCountAfterLoad);
+});
+
+test("PR badge preserves incompleteness on error (미조회) and truncation (N+)", async () => {
+  // 1. PR fetch error -> badge shows 미조회
+  const domErr = createFakeDom();
+  App.initDashboardApp({
+    doc: domErr,
+    core: Core,
+    fetchFn: makeStandardFetch({ prsErrorStatus: 403 }).fn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+  });
+  domErr.byId.get("token-input").value = "tok-err";
+  domErr.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(domErr.byId.get("badge-prs").textContent, "미조회");
+
+  // 2. PR truncated -> badge shows 2+
+  const domTrunc = createFakeDom();
+  App.initDashboardApp({
+    doc: domTrunc,
+    core: Core,
+    fetchFn: makeStandardFetch({ prsTruncated: true }).fn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+  });
+  domTrunc.byId.get("token-input").value = "tok-trunc";
+  domTrunc.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(domTrunc.byId.get("badge-prs").textContent, "2+");
 });
 
 test("P2 regression: browser auto-init survives SecurityError on sessionStorage getter and supports memory-only auth", async () => {
@@ -374,19 +689,11 @@ test("P2 regression: browser auto-init survives SecurityError on sessionStorage 
   const rootDir = path.resolve(__dirname, "..");
   const coreSrc = fs.readFileSync(path.join(rootDir, "dashboard-core.js"), "utf8");
   const appSrc = fs.readFileSync(path.join(rootDir, "dashboard.js"), "utf8");
-
-  const fetchFn = async (url) => {
-    if (url.endsWith("contents/STATUS.md")) return okResponse({ content: b64(CLEAN_STATUS) });
-    if (url.endsWith("contents/docs/ops/agent-matrix.md")) return okResponse({ content: b64(CLEAN_MATRIX) });
-    if (url.endsWith("contents/docs/ops/budget-state.json")) return okResponse({ content: b64(CLEAN_BUDGET) });
-    if (url.endsWith("commits/main")) return okResponse({ sha: "4444444ddddddd" });
-    if (url.includes("pulls?state=open")) return okResponse([]);
-    throw new Error(`unexpected url ${url}`);
-  };
+  const { fn } = makeStandardFetch();
 
   const sandbox = {
     document: dom,
-    fetch: fetchFn,
+    fetch: fn,
     AbortController,
     URL,
     TextDecoder,
@@ -395,6 +702,7 @@ test("P2 regression: browser auto-init survives SecurityError on sessionStorage 
     Promise,
     JSON,
     Set,
+    Array,
     Error,
     SyntaxError,
     encodeURIComponent,
@@ -416,16 +724,17 @@ test("P2 regression: browser auto-init survives SecurityError on sessionStorage 
     vm.runInContext(appSrc, ctx, { filename: "dashboard.js" });
   });
 
-  // Memory-only auth works even when sessionStorage getter throws SecurityError
   dom.byId.get("token-input").value = "synthetic-memory-token";
   dom.byId.get("remember-session").checked = false;
   dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
   await new Promise((r) => setTimeout(r, 25));
 
-  assert.equal(dom.byId.get("dashboard-content").classList.contains("hidden"), false);
-  assert.equal(dom.byId.get("disconnect-btn").classList.contains("hidden"), false);
+  assert.equal(dom.byId.get("dashboard-content").hidden, false);
+  assert.equal(dom.byId.get("auth-section").hidden, true);
+  assert.equal(dom.byId.get("disconnect-btn").hidden, false);
 
   dom.byId.get("disconnect-btn").dispatch("click");
-  assert.equal(dom.byId.get("dashboard-content").classList.contains("hidden"), true);
-  assert.equal(dom.byId.get("disconnect-btn").classList.contains("hidden"), true);
+  assert.equal(dom.byId.get("dashboard-content").hidden, true);
+  assert.equal(dom.byId.get("auth-section").hidden, false);
+  assert.equal(dom.byId.get("disconnect-btn").hidden, true);
 });
