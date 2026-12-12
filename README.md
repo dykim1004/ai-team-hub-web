@@ -16,14 +16,15 @@
 - **브라우저 직접 조회 인증**: 사용자가 브라우저에 읽기 전용 Fine-grained GitHub PAT(`dykim1004/ai-team-hub` 단일 저장소, `Contents: Read-only`, `Pull requests: Read-only`)를 입력하면 브라우저가 `https://api.github.com`으로 직접 Private 저장소를 조회해 렌더링합니다.
 - **내장 보안 가드**:
   - 엄격한 CSP(`script-src 'self'`, `style-src 'self'`, `connect-src https://api.github.com`, `form-action 'none'`, 인라인 스크립트 없음) 및 `referrer: no-referrer`
-  - 토큰은 기본 메모리 보관(`localStorage` 미사용, 탭 한정 `sessionStorage`는 명시적 체크 시에만 사용) 및 즉시 삭제 버튼 제공
+  - 토큰은 기본 메모리 보관(`localStorage` 미사용)이며, 선택형 `sessionStorage`는 같은 `github.io` origin 전체에서 경계를 공유하고 브라우저 세션 복원으로 남을 수 있으므로 개인 기기에서만 사용하고 종료 시 **연결 해제 / 토큰 삭제** 버튼 사용 권장
+  - 토큰 입력 직후부터 조회 대기·실패·보안 차단 경로까지 즉시 삭제 가능하며, 연결 해제·재인증 시 진행 중 요청은 `AbortController`와 요청 세대 검사로 취소·무시
   - 모든 동적 데이터는 `textContent` DOM API로만 렌더링(`innerHTML` 미사용), PR 링크는 `https://github.com/...`만 허용
   - 렌더링 전 민감 정보 패턴(토큰·PAT·개인키·Snowflake ID·이메일·전화번호·IPv4/IPv6·생활 패턴) 감지 시 표시 차단
 
 ## 단위 테스트
 
 ```bash
-node --test tests/dashboard-core.test.mjs
+node --test tests/*.test.mjs
 ```
 
 ## 저장소 분리 원칙
