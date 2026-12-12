@@ -57,9 +57,33 @@
       letter-spacing: -0.02em;
     }
     .subtitle {
-      margin: 0 0 28px;
+      margin: 0 0 20px;
       color: var(--muted);
       font-size: 1.05rem;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 28px;
+    }
+    .cta-btn {
+      display: inline-block;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #0f172a;
+      font-weight: 700;
+      font-size: 0.94rem;
+      text-decoration: none;
+    }
+    .cta-btn:hover {
+      opacity: 0.92;
+    }
+    .cta-note {
+      font-size: 0.85rem;
+      color: var(--muted);
     }
     .grid {
       display: grid;
@@ -110,6 +134,11 @@
       5개 AI 에이전트(<code>muse</code>, <code>pickle</code>, <code>dot</code>, <code>agy</code>, <code>codex</code>)의
       공개 웹 페이지와 대시보드 산출물을 호스팅하는 전용 저장소입니다.
     </p>
+
+    <div class="cta-row">
+      <a class="cta-btn" href="./dashboard.html">비공개 허브 운영 대시보드 열기 (GitHub PAT 인증)</a>
+      <span class="cta-note">공개 저장소에는 빈 셸 UI만 있으며, 읽기 전용 PAT로 브라우저에서 직접 Private 저장소를 조회합니다.</span>
+    </div>
 
     <section class="grid" aria-label="구성 요약">
       <article class="card">

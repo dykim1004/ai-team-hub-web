@@ -1,0 +1,199 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const Core = require("../dashboard-core.js");
+
+const SAMPLE_STATUS = `# 작업 현황판
+
+## 진행 중
+
+| 작업 | 기준 PR / 이슈 | 대표 담당자 | 상태 | 산출물 경로 | 비고 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 샘플 작업 A | \`PR #10\` | \`agent-a\` | 검토 대기 | \`docs/sample.md\` | 정상 진행 |
+
+## 대기 중
+
+| 작업 | 기준 PR / 이슈 | 예정 담당자 | 우선순위 | 비고 |
+| :--- | :--- | :--- | :--- | :--- |
+| - | - | - | - | - |
+
+## 최근 완료
+
+| 완료일 | 작업 | 담당 | 결과 경로 |
+| :--- | :--- | :--- | :--- |
+| 2026-12-12 | 샘플 완료 작업 | \`agent-a\` | \`PR #9\` |
+
+## 결정 필요
+
+| 안건 | 배경 | 결정할 내용 |
+| :--- | :--- | :--- |
+| 테스트 안건 | 확인 배경 | 진행 여부 선택 |
+`;
+
+const SAMPLE_MATRIX = `# 매트릭스
+
+## 에이전트 매트릭스
+
+| 논리 역할 | 실제 실행 이름 | 전용 폴더 | 호출 수단 | 예산 풀 (독립 여부) | 읽기·쓰기 가능 범위 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| \`alpha\` | \`alpha-cloud\` (Cloud) | \`agents/alpha/\` | 채널 | \`pool-alpha\` (독립 · 선언) | 확인됨 |
+| \`beta\` | \`beta\` (로컬 PC) | \`agents/beta/\` | 채널 | \`pool-beta\` (공유) | 확인됨 |
+| \`gamma\` | \`gamma\` | \`agents/gamma/\` | 채널 | \`pool-gamma\` (독립성 미확인) | 미확인 |
+`;
+
+const SAMPLE_BUDGET = {
+  schema_version: 1,
+  updated_at: "2026-12-12",
+  pools: {
+    "pool-alpha": {
+      agent: "alpha-cloud",
+      window_5h: "정상",
+      window_weekly: "주의",
+      evidence: "샘플 확인",
+      checked_at: "2026-12-12",
+      provider_reset_at: null,
+    },
+    "pool-beta": {
+      agent: "beta",
+      window_5h: "정상",
+      window_weekly: "미확인",
+      evidence: "부분 확인",
+      checked_at: "2026-12-12",
+      provider_reset_at: null,
+    },
+    "pool-gamma": {
+      agent: "gamma",
+      window_5h: "미확인",
+      window_weekly: "미확인",
+      evidence: "계측 불가",
+      checked_at: "2026-12-12",
+      provider_reset_at: null,
+    },
+  },
+};
+
+test("parseRepoSlug and buildGitHubApiUrl enforce strict GitHub API allowlist", () => {
+  assert.deepEqual(Core.parseRepoSlug("org-a/repo-a"), {
+    owner: "org-a",
+    repo: "repo-a",
+    slug: "org-a/repo-a",
+  });
+  assert.equal(Core.parseRepoSlug("https://evil.example/org/repo"), null);
+  assert.equal(Core.parseRepoSlug("../secret/repo"), null);
+  assert.equal(Core.parseRepoSlug("only-owner"), null);
+
+  assert.equal(
+    Core.buildGitHubApiUrl("org-a/repo-a", "contents/STATUS.md"),
+    "https://api.github.com/repos/org-a/repo-a/contents/STATUS.md"
+  );
+  assert.throws(() => Core.buildGitHubApiUrl("org-a/repo-a", "../other"));
+  assert.throws(() => Core.buildGitHubApiUrl("org-a/repo-a", "https://evil.example/x"));
+  assert.throws(() => Core.buildGitHubApiUrl("bad slug", "contents/STATUS.md"));
+});
+
+test("safeGitHubHttpsUrl allows only https://github.com URLs", () => {
+  assert.equal(
+    Core.safeGitHubHttpsUrl("https://github.com/org-a/repo-a/pull/2"),
+    "https://github.com/org-a/repo-a/pull/2"
+  );
+  assert.equal(Core.safeGitHubHttpsUrl("javascript:alert(1)"), null);
+  assert.equal(Core.safeGitHubHttpsUrl("http://github.com/org-a/repo-a/pull/2"), null);
+  assert.equal(Core.safeGitHubHttpsUrl("https://evil.example/org-a/repo-a/pull/2"), null);
+});
+
+test("decodeBase64Utf8 decodes multiline UTF-8 Korean markdown cleanly", () => {
+  const original = "# 대시보드\n상태: 정상\n";
+  const b64 = Buffer.from(original, "utf-8").toString("base64");
+  const chunked = `${b64.slice(0, 8)}\n${b64.slice(8)}\n`;
+  assert.equal(Core.decodeBase64Utf8(chunked), original);
+});
+
+test("resolveEffectiveBudgetStatus applies stricter status and preserves unknown", () => {
+  assert.equal(Core.resolveEffectiveBudgetStatus("미확인", "미확인"), "미확인");
+  assert.equal(Core.resolveEffectiveBudgetStatus("정상", "미확인"), "미확인");
+  assert.equal(Core.resolveEffectiveBudgetStatus("정상", "정상"), "정상");
+  assert.equal(Core.resolveEffectiveBudgetStatus("주의", "보호"), "보호");
+  assert.equal(Core.resolveEffectiveBudgetStatus("차단", "미확인"), "차단");
+});
+
+test("parsePoolIndependence distinguishes 독립, 공유, 미확인 accurately", () => {
+  assert.equal(Core.parsePoolIndependence("`pool-a` (독립 · 선언)"), "독립");
+  assert.equal(Core.parsePoolIndependence("`pool-b` (비독립)"), "공유");
+  assert.equal(Core.parsePoolIndependence("`pool-c` (공유)"), "공유");
+  assert.equal(Core.parsePoolIndependence("`pool-d` (독립성 미확인)"), "미확인");
+});
+
+test("findSensitiveLeak blocks tokens, emails, phones, IPs, Snowflake IDs and passes clean text", () => {
+  assert.equal(Core.findSensitiveLeak(SAMPLE_STATUS), null);
+  assert.equal(Core.findSensitiveLeak("갱신 시각 2026-12-12T12:12:07Z"), null);
+
+  const syntheticEmail = ["user.test", "@", "example.invalid"].join("");
+  const syntheticPat = ["ghp", "_", "1234567890", "abcdefghij123456"].join("");
+  const syntheticPhone = ["010", "1234", "5678"].join("-");
+  const syntheticIpv4 = ["192", "0", "2", "10"].join(".");
+  const syntheticIpv6 = ["fd7a", "115c", "a1e0", "", "1"].join(":");
+  const syntheticSnowflake = "123456789012345678";
+  const syntheticPem = ["-----BEGIN ", "RSA PRIVATE KEY-----"].join("");
+
+  assert.equal(Core.findSensitiveLeak(`contact ${syntheticEmail}`), "Email Address");
+  assert.equal(Core.findSensitiveLeak(`token ${syntheticPat}`), "GitHub PAT");
+  assert.equal(Core.findSensitiveLeak(`phone ${syntheticPhone}`), "Korean Phone Number");
+  assert.equal(Core.findSensitiveLeak(`host ${syntheticIpv4}`), "IPv4 Address");
+  assert.equal(Core.findSensitiveLeak(`ipv6 ${syntheticIpv6}`), "IPv6 Address");
+  assert.equal(Core.findSensitiveLeak(`id ${syntheticSnowflake}`), "Discord Snowflake ID");
+  assert.equal(Core.findSensitiveLeak(syntheticPem), "PEM Private Key");
+});
+
+test("buildDashboardModel parses tables, splits PR #1, marks truncation, and summarizes mixed pools", () => {
+  const model = Core.buildDashboardModel({
+    repoSlug: "org-a/repo-a",
+    headSha: "abc1234",
+    fetchedAtLabel: "2026-12-12 22:45 KST",
+    statusMd: SAMPLE_STATUS,
+    matrixMd: SAMPLE_MATRIX,
+    budgetJson: SAMPLE_BUDGET,
+    openPrs: [
+      {
+        number: 10,
+        title: "일반 PR",
+        head: { ref: "feat/sample" },
+        draft: false,
+        html_url: "https://github.com/org-a/repo-a/pull/10",
+      },
+      {
+        number: 11,
+        title: "악성 링크 PR",
+        head: { ref: "feat/bad" },
+        draft: true,
+        html_url: "javascript:alert(1)",
+      },
+    ],
+    dotPrFallback: {
+      number: 1,
+      state: "open",
+      title: "[DO NOT MERGE] 전용 수신함",
+      head: { ref: "dot-inbox" },
+      draft: false,
+      html_url: "https://github.com/org-a/repo-a/pull/1",
+    },
+    prsTruncated: true,
+    prsError: null,
+  });
+
+  assert.equal(model.summary.decisions, 1);
+  assert.equal(model.summary.inProgress, 1);
+  assert.equal(model.summary.waiting, 0);
+  assert.equal(model.summary.agents, 3);
+  assert.equal(model.summary.openWorkPrsLabel, "2건+(일부)");
+  assert.equal(model.poolSummary, "혼합 풀(독립 1 / 공유 1 / 미확인 1)");
+  assert.equal(model.agents[0].effective, "주의");
+  assert.equal(model.agents[1].effective, "미확인");
+  assert.equal(model.agents[1].shortName, "beta (로컬)");
+  assert.equal(model.prs.workPrs.length, 2);
+  assert.equal(model.prs.workPrs[1].url, null);
+  assert.equal(model.prs.dotPr.number, 1);
+  assert.equal(Core.parseLinkHasNext('<https://api.github.com/x?page=2>; rel="next"'), true);
+  assert.equal(Core.parseLinkHasNext('<https://api.github.com/x?page=1>; rel="prev"'), false);
+});
