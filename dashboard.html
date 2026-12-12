@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://api.github.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'; upgrade-insecure-requests"
+  />
+  <title>비공개 허브 운영 대시보드 · AI Team Hub Web</title>
+  <link rel="stylesheet" href="./dashboard.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <a class="back-link" href="./index.html">← AI Team Hub Web 홈으로</a>
+        <h1>비공개 허브 운영 대시보드</h1>
+        <div class="sub" id="meta-line">미연결 · 읽기 전용 GitHub PAT를 입력하면 브라우저에서 직접 비공개 허브를 조회합니다.</div>
+      </div>
+      <div class="controls">
+        <button id="refresh-btn" type="button" class="hidden">새로고침</button>
+        <button id="disconnect-btn" type="button" class="danger hidden">연결 해제 / 토큰 삭제</button>
+        <button id="theme-btn" type="button">테마 전환</button>
+      </div>
+    </header>
+
+    <div id="status-banner" class="banner hidden" role="status" aria-live="polite"></div>
+    <div id="scope-banner" class="banner warn hidden" role="alert"></div>
+
+    <section aria-label="GitHub 인증 연결">
+      <h2>GitHub 읽기 전용 PAT 인증</h2>
+      <p class="muted">
+        이 공개 페이지에는 내부 운영 데이터나 토큰이 전혀 저장되지 않습니다. 입력한 토큰은 브라우저가
+        <code>https://api.github.com</code>으로 직접 조회할 때만 사용되며, 기본값은 메모리 보관(새로고침·탭 종료 시 즉시 삭제)입니다.
+      </p>
+      <form id="auth-form" autocomplete="off">
+        <div class="auth-grid">
+          <div class="field">
+            <label for="repo-input">대상 Private 저장소 (<code>owner/repo</code>)</label>
+            <input
+              id="repo-input"
+              type="text"
+              value="dykim1004/ai-team-hub"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="token-input">GitHub Fine-grained PAT (Read-only 권장)</label>
+            <input
+              id="token-input"
+              type="password"
+              placeholder="github_pat_..."
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input id="remember-session" type="checkbox" />
+          <span>이 탭 세션 동안만 기억 (<code>sessionStorage</code> · 탭을 닫으면 자동 삭제 · 공용 기기에서는 체크 금지)</span>
+        </label>
+        <div class="auth-actions">
+          <button id="connect-btn" type="submit" class="primary">대시보드 불러오기</button>
+        </div>
+      </form>
+
+      <details>
+        <summary>최소 권한 Read-only GitHub PAT 발급 방법 (3단계)</summary>
+        <ol>
+          <li>GitHub → Settings → Developer settings → Personal access tokens → <strong>Fine-grained tokens</strong> → Generate new token</li>
+          <li><strong>Repository access</strong>에서 <code>Only select repositories</code>를 선택하고 <code>dykim1004/ai-team-hub</code> 1개만 지정</li>
+          <li><strong>Repository permissions</strong>에서 <code>Contents: Read-only</code>, <code>Pull requests: Read-only</code>만 부여하고(나머지 전부 No access) 발급</li>
+        </ol>
+      </details>
+    </section>
+
+    <div id="dashboard-content" class="hidden">
+      <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-label">결정 필요</div><div class="kpi-val" id="kpi-decisions">-</div></div>
+        <div class="kpi"><div class="kpi-label">진행 중</div><div class="kpi-val" id="kpi-progress">-</div></div>
+        <div class="kpi"><div class="kpi-label">대기 중</div><div class="kpi-val" id="kpi-waiting">-</div></div>
+        <div class="kpi"><div class="kpi-label">오픈 작업 PR</div><div class="kpi-val" id="kpi-prs">-</div></div>
+        <div class="kpi"><div class="kpi-label">실행 주체</div><div class="kpi-val" id="kpi-agents">-</div></div>
+      </div>
+
+      <section>
+        <h2>결정 필요 (사용자 확인 대기)</h2>
+        <div id="decisions-list"></div>
+      </section>
+
+      <section>
+        <h2>
+          에이전트 현황 및 예산 안전망 (5시간 · 주간)
+          <select id="status-filter" aria-label="예산 상태 필터">
+            <option value="all">전체 상태</option>
+            <option value="미확인">미확인</option>
+            <option value="정상">정상</option>
+            <option value="주의">주의</option>
+            <option value="보호">보호</option>
+            <option value="차단">차단</option>
+          </select>
+        </h2>
+        <div class="agent-grid" id="agent-grid"></div>
+      </section>
+
+      <section>
+        <h2>오픈 PR 현황</h2>
+        <div id="prs-container"></div>
+      </section>
+
+      <section>
+        <h2>진행 중 작업</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>작업</th><th>기준 PR / 이슈</th><th>대표 담당자</th><th>상태</th><th>비고</th></tr>
+            </thead>
+            <tbody id="progress-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2>대기 중 작업</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>작업</th><th>예정 담당자</th><th>우선순위</th><th>비고</th></tr>
+            </thead>
+            <tbody id="waiting-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2>최근 완료 (최신 5건)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>완료일</th><th>작업</th><th>담당</th><th>결과 경로</th></tr>
+            </thead>
+            <tbody id="done-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script src="./dashboard-core.js"></script>
+  <script src="./dashboard.js"></script>
+</body>
+</html>

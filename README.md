@@ -5,9 +5,26 @@
 ## 배포 정보
 
 - **GitHub Pages URL**: https://dykim1004.github.io/ai-team-hub-web/
+- **비공개 허브 운영 대시보드 (인증 셸)**: https://dykim1004.github.io/ai-team-hub-web/dashboard.html
 - **배포 방식**: `Deploy from a branch`
 - **배포 브랜치 / 경로**: `main` 브랜치 루트 (`/`)
 - **Jekyll 처리**: `.nojekyll` 파일을 두어 정적 파일 그대로 서빙
+
+## 비공개 허브 운영 대시보드 (`dashboard.html`)
+
+- **공개 저장소에 내부 데이터 0바이트 저장**: `dashboard.html`, `dashboard-core.js`, `dashboard.js`, `dashboard.css`는 빈 UI 셸이며, 내부 운영 문서·작업 현황·토큰을 커밋하지 않습니다.
+- **브라우저 직접 조회 인증**: 사용자가 브라우저에 읽기 전용 Fine-grained GitHub PAT(`dykim1004/ai-team-hub` 단일 저장소, `Contents: Read-only`, `Pull requests: Read-only`)를 입력하면 브라우저가 `https://api.github.com`으로 직접 Private 저장소를 조회해 렌더링합니다.
+- **내장 보안 가드**:
+  - 엄격한 CSP(`script-src 'self'`, `style-src 'self'`, `connect-src https://api.github.com`, `form-action 'none'`, 인라인 스크립트 없음) 및 `referrer: no-referrer`
+  - 토큰은 기본 메모리 보관(`localStorage` 미사용, 탭 한정 `sessionStorage`는 명시적 체크 시에만 사용) 및 즉시 삭제 버튼 제공
+  - 모든 동적 데이터는 `textContent` DOM API로만 렌더링(`innerHTML` 미사용), PR 링크는 `https://github.com/...`만 허용
+  - 렌더링 전 민감 정보 패턴(토큰·PAT·개인키·Snowflake ID·이메일·전화번호·IPv4/IPv6·생활 패턴) 감지 시 표시 차단
+
+## 단위 테스트
+
+```bash
+node --test tests/dashboard-core.test.mjs
+```
 
 ## 저장소 분리 원칙
 
