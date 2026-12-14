@@ -464,6 +464,7 @@
     return (fields || []).some((val) => String(val || "").toLowerCase().includes(q));
   }
 
+  const DOTROOM_SIGN_PREFIX_RE = /^\s*<!--\s*dotroom:sign:v1\s+[A-Za-z0-9_-]{86}\s*-->\r?\n/;
   const DOTROOM_ENVELOPE_RE = /^\s*<!--\s*dotroom:v1\s+(\{[\s\S]*?\})\s*-->\s*/;
   const MAX_BRIDGE_PRS = 5;
   const MAX_CHAT_COMMENT_PAGES = 3;
@@ -528,7 +529,16 @@
     if (!comment || typeof comment.body !== "string") {
       return null;
     }
-    const match = comment.body.match(DOTROOM_ENVELOPE_RE);
+    let rawBody = comment.body;
+    let hasSignHeader = false;
+    const signMatch = rawBody.match(DOTROOM_SIGN_PREFIX_RE);
+    if (signMatch) {
+      hasSignHeader = true;
+      rawBody = rawBody.slice(signMatch[0].length);
+    } else if (/^\s*<!--\s*dotroom:sign:/i.test(rawBody)) {
+      return null;
+    }
+    const match = rawBody.match(DOTROOM_ENVELOPE_RE);
     if (!match) {
       return null;
     }
@@ -541,7 +551,7 @@
     if (!meta || typeof meta !== "object" || Array.isArray(meta)) {
       return null;
     }
-    let body = comment.body.slice(match[0].length).trim();
+    let body = rawBody.slice(match[0].length).trim();
     const senderRaw = String(meta.from || "").trim();
     if (senderRaw) {
       const prefix = `[${senderRaw}]`;
@@ -560,6 +570,8 @@
       source: prNumber ? `GitHub 브릿지 PR #${prNumber}` : "GitHub 브릿지",
       senderKey: sender.key,
       senderLabel: sender.label,
+      hasSignHeader,
+      signatureVerified: false,
       to: Array.isArray(meta.to) ? meta.to.map((x) => String(x || "").trim()).filter(Boolean) : [],
       turn: typeof meta.turn === "number" && Number.isSafeInteger(meta.turn) ? meta.turn : null,
       replyTo: meta.replyTo ? String(meta.replyTo) : null,
@@ -570,9 +582,54 @@
     };
   }
 
+  function normalizeMeetingMeta(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return null;
+    }
+    return {
+      mode: String(raw.mode || "user_led"),
+      status: String(raw.status || "idle"),
+      currentRound: Number.isSafeInteger(raw.current_round) ? raw.current_round : 0,
+      maxRounds: Number.isSafeInteger(raw.max_rounds) ? raw.max_rounds : 0,
+      usedCalls: Number.isSafeInteger(raw.used_calls) ? raw.used_calls : 0,
+      maxCalls: Number.isSafeInteger(raw.max_calls) ? raw.max_calls : 0,
+      pendingDispatches: Number.isSafeInteger(raw.pending_dispatches) ? raw.pending_dispatches : 0,
+      speakOrder: Array.isArray(raw.speak_order)
+        ? raw.speak_order.map((x) => String(x || "").trim()).filter(Boolean)
+        : [],
+      callBudgetNote: raw.call_budget_note ? String(raw.call_budget_note) : "",
+    };
+  }
+
+  function normalizeMeetingMinutes(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return null;
+    }
+    const groups = ["opinions", "agreements", "disagreements", "proposals", "decisions", "action_items"];
+    const out = {};
+    let total = 0;
+    for (const g of groups) {
+      const list = Array.isArray(raw[g]) ? raw[g] : [];
+      out[g] = list
+        .filter((item) => item && typeof item === "object")
+        .map((item) => ({
+          kind: String(item.kind || g),
+          actor: String(item.actor || ""),
+          author: String(item.author || item.actor || ""),
+          content: String(item.content || "").trim(),
+          assignee: item.assignee ? String(item.assignee) : null,
+          status: String(item.status || "proposed"),
+          approvedBy: item.approved_by ? String(item.approved_by) : null,
+        }))
+        .filter((item) => item.content);
+      total += out[g].length;
+    }
+    return total > 0 ? out : null;
+  }
+
   function parseDotRoomFeedSnapshot(snapshotJson) {
     if (!snapshotJson || typeof snapshotJson !== "object" || Array.isArray(snapshotJson)) {
-      return { rooms: [], messages: [], updatedAt: null };
+      return { rooms: [], messages: [], updatedAt: null, roomsTotal: 0, roomsTruncated: false };
     }
     const rooms = [];
     const messages = [];
@@ -584,8 +641,22 @@
       const roomId = String(r.id || r.name || "dotroom").trim();
       const roomName = String(r.name || roomId).trim();
       const roomKey = `snapshot:${roomId}`;
-      const source = r.mode === "direct" ? "DotRoom 미러 (직접 연결)" : "DotRoom 미러 스냅샷";
-      rooms.push({ key: roomKey, name: roomName, source });
+      const source =
+        r.mode === "meeting"
+          ? "DotRoom 공동 회의실"
+          : r.mode === "direct"
+          ? "DotRoom 미러 (직접 연결)"
+          : "DotRoom 미러 스냅샷";
+      rooms.push({
+        key: roomKey,
+        name: roomName,
+        source,
+        mode: r.mode ? String(r.mode) : null,
+        meeting: normalizeMeetingMeta(r.meeting),
+        minutes: normalizeMeetingMinutes(r.minutes),
+        minutesTruncated: Boolean(r.minutes_truncated),
+        minutesTotal: Number.isSafeInteger(r.minutes_total) ? r.minutes_total : null,
+      });
       const rawMsgs = Array.isArray(r.messages) ? r.messages : [];
       for (const m of rawMsgs) {
         if (!m || typeof m !== "object") {
@@ -613,10 +684,16 @@
         });
       }
     }
+    const roomsTotal = Number.isSafeInteger(snapshotJson.rooms_total)
+      ? snapshotJson.rooms_total
+      : rooms.length;
+    const roomsTruncated = Boolean(snapshotJson.rooms_truncated || roomsTotal > rooms.length);
     return {
       rooms,
       messages,
       updatedAt: snapshotJson.updated_at ? String(snapshotJson.updated_at) : null,
+      roomsTotal,
+      roomsTruncated,
     };
   }
 
@@ -668,9 +745,11 @@
       fetched: Boolean(opts.fetched !== false),
       hasSnapshot: Boolean(opts.snapshotJson),
       snapshotUpdatedAt: snap.updatedAt,
+      snapshotRoomsTotal: snap.roomsTotal,
+      snapshotRoomsTruncated: snap.roomsTruncated,
       bridgePrCount: (opts.bridgeFeeds || []).length,
       bridgePrsTruncated: Boolean(opts.bridgePrsTruncated),
-      truncated: Boolean(opts.truncated || opts.bridgePrsTruncated),
+      truncated: Boolean(opts.truncated || opts.bridgePrsTruncated || snap.roomsTruncated),
       error: opts.error || null,
       ignoredComments,
       rooms: Array.from(roomMap.values()),
@@ -719,7 +798,30 @@
     }
     const chat = model.chat || {};
     for (const room of chat.rooms || []) {
-      candidates.push(room.key, room.name, room.source, room.url);
+      candidates.push(room.key, room.name, room.source, room.url, room.mode);
+      if (room.meeting && typeof room.meeting === "object") {
+        candidates.push(
+          room.meeting.mode,
+          room.meeting.status,
+          room.meeting.callBudgetNote,
+          Array.isArray(room.meeting.speakOrder) ? room.meeting.speakOrder.join(" ") : ""
+        );
+      }
+      if (room.minutes && typeof room.minutes === "object") {
+        for (const group of Object.values(room.minutes)) {
+          for (const item of Array.isArray(group) ? group : []) {
+            candidates.push(
+              item.kind,
+              item.actor,
+              item.author,
+              item.content,
+              item.assignee,
+              item.status,
+              item.approvedBy
+            );
+          }
+        }
+      }
     }
     for (const msg of chat.messages || []) {
       candidates.push(
