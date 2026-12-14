@@ -500,3 +500,65 @@ test("Signed command helpers: control PR guard, deterministic canonical signing 
   assert.equal(snapWithGen.rooms[0].id, "w0A0VxKHVtqT4_e0");
   assert.equal(snapWithGen.rooms[0].meeting.generation, 4);
 });
+
+test("Feed dispatches, archived metadata, and archive/delete command acks", () => {
+  const snap = Core.parseDotRoomFeedSnapshot({
+    schema_version: 1,
+    rooms: [
+      {
+        id: "arch1234567890ab",
+        name: "보관 테스트 방",
+        mode: "meeting",
+        meeting: {
+          mode: "user_led",
+          status: "stopped",
+          archived: true,
+          archived_at: "2026-12-14T14:00:00Z",
+        },
+        messages: [
+          {
+            id: 10,
+            from: "owner",
+            to: ["muse", "pickle"],
+            dispatches: [
+              { target: "muse", state: "answered" },
+              { target: "pickle", state: "pending" },
+            ],
+            body: "각자 확인해줘",
+            time: "2026-12-14T13:55:00Z",
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(snap.rooms[0].meeting.archived, true);
+  assert.equal(snap.rooms[0].meeting.archivedAt, "2026-12-14T14:00:00Z");
+  assert.deepEqual(snap.messages[0].to, ["muse", "pickle"]);
+  assert.deepEqual(snap.messages[0].dispatches, [
+    { target: "muse", state: "answered" },
+    { target: "pickle", state: "pending" },
+  ]);
+
+  const sig86 = "D".repeat(86);
+  const ackArch = Core.parseCommandAckComment({
+    body: `<!-- dotroom:cmd-ack:v1 {"id":"cmd-arch12345678","keyId":"ack-1","op":"archive_topic_room","roomId":"arch1234567890ab","sig":"${sig86}","status":"executed","summary":"방 보관 완료","ts":1797259000000,"v":1} -->\n[제어 결과]`,
+  });
+  assert.equal(ackArch.op, "archive_topic_room");
+  const ackDel = Core.parseCommandAckComment({
+    body: `<!-- dotroom:cmd-ack:v1 {"id":"cmd-del123456789","keyId":"ack-1","op":"delete_topic_room","roomId":"arch1234567890ab","sig":"${sig86}","status":"executed","summary":"방 영구 삭제 완료","ts":1797259001000,"v":1} -->\n[제어 결과]`,
+  });
+  assert.equal(ackDel.op, "delete_topic_room");
+
+  assert.match(
+    Core.formatDiscordFallbackCommand({ op: "archive_topic_room", roomName: "11", archived: true }),
+    /보관/
+  );
+  assert.match(
+    Core.formatDiscordFallbackCommand({ op: "archive_topic_room", roomName: "11", archived: false }),
+    /복원/
+  );
+  assert.match(
+    Core.formatDiscordFallbackCommand({ op: "delete_topic_room", roomName: "11" }),
+    /영구 삭제/
+  );
+});

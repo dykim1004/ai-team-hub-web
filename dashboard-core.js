@@ -135,6 +135,8 @@
     "meeting_post",
     "meeting_control",
     "meeting_add_minute",
+    "archive_topic_room",
+    "delete_topic_room",
   ]);
   const ALLOWED_ACK_STATUSES = new Set([
     "executed",
@@ -262,6 +264,12 @@
     }
     if (o.op === "meeting_add_minute") {
       return `@agy-cloud [${o.roomName || "회의실"}] 방장 최종 결정으로 기록해줘: ${o.content || ""}`;
+    }
+    if (o.op === "archive_topic_room") {
+      return `@agy-cloud [${o.roomName || "회의실"}] 방을 ${o.archived === false ? "보관 해제(복원)" : "보관"}해줘.`;
+    }
+    if (o.op === "delete_topic_room") {
+      return `@agy-cloud [${o.roomName || "회의실"}] 방을 영구 삭제해줘.`;
     }
     return `@agy-cloud [${o.roomName || "회의실"}] ${targets ? `${targets} ` : ""}${o.text || ""}`.trim();
   }
@@ -776,6 +784,7 @@
       hasSignHeader,
       signatureVerified: false,
       to: Array.isArray(meta.to) ? meta.to.map((x) => String(x || "").trim()).filter(Boolean) : [],
+      dispatches: [],
       turn: typeof meta.turn === "number" && Number.isSafeInteger(meta.turn) ? meta.turn : null,
       replyTo: meta.replyTo ? String(meta.replyTo) : null,
       body,
@@ -802,6 +811,8 @@
         ? raw.speak_order.map((x) => String(x || "").trim()).filter(Boolean)
         : [],
       callBudgetNote: raw.call_budget_note ? String(raw.call_budget_note) : "",
+      archived: Boolean(raw.archived || raw.archived_at),
+      archivedAt: raw.archived_at ? String(raw.archived_at) : null,
     };
   }
 
@@ -872,6 +883,14 @@
         if (!body) {
           continue;
         }
+        const rawDispatches = Array.isArray(m.dispatches) ? m.dispatches : [];
+        const dispatches = rawDispatches
+          .filter((d) => d && typeof d === "object" && typeof d.target === "string")
+          .map((d) => ({
+            target: String(d.target || "").trim().toLowerCase(),
+            state: String(d.state || "pending").trim().toLowerCase(),
+          }))
+          .filter((d) => d.target);
         messages.push({
           id: String(m.id != null ? m.id : ""),
           roomKey,
@@ -880,6 +899,7 @@
           senderKey: sender.key,
           senderLabel: sender.label,
           to: Array.isArray(m.to) ? m.to.map((x) => String(x || "").trim()).filter(Boolean) : [],
+          dispatches,
           turn: typeof m.turn === "number" && Number.isSafeInteger(m.turn) ? m.turn : null,
           replyTo: m.question_id ? String(m.question_id) : null,
           body,
@@ -1009,6 +1029,7 @@
           room.meeting.mode,
           room.meeting.status,
           room.meeting.callBudgetNote,
+          room.meeting.archivedAt,
           Array.isArray(room.meeting.speakOrder) ? room.meeting.speakOrder.join(" ") : ""
         );
       }
@@ -1037,6 +1058,9 @@
         msg.senderKey,
         msg.senderLabel,
         Array.isArray(msg.to) ? msg.to.join(" ") : "",
+        Array.isArray(msg.dispatches)
+          ? msg.dispatches.map((d) => `${d.target}:${d.state}`).join(" ")
+          : "",
         msg.replyTo,
         msg.body,
         msg.time,

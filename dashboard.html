@@ -385,7 +385,10 @@
                   </div>
                   <div id="composer-room-hint" class="muted kt-room-sub">왼쪽에서 회의방을 선택하거나 '+ 새 대화'를 눌러 시작하세요.</div>
                 </div>
-                <button id="chat-more-btn" type="button" class="kt-more-toggle" aria-expanded="false" aria-controls="chat-more-drawer" aria-label="방 정보 및 제어 메뉴">⋯</button>
+                <div class="kt-header-actions">
+                  <button id="chat-refresh-btn" type="button" class="kt-icon-btn" aria-label="채팅방 새로고침" title="채팅방 새로고침">↻</button>
+                  <button id="chat-more-btn" type="button" class="kt-more-toggle" aria-expanded="false" aria-controls="chat-more-drawer" aria-label="방 정보 및 제어 메뉴">⋯</button>
+                </div>
               </div>
 
               <!-- Collapsible Room Info / Search / Controls / Decisions Drawer (Hidden by Default) -->
@@ -428,6 +431,24 @@
                     <button id="composer-copy-btn" type="button" class="ctrl-btn">지시문 복사</button>
                     <button id="chat-drawer-copy-pubkey-btn" type="button" class="ctrl-btn hidden" hidden>공개키 복사</button>
                     <button id="chat-drawer-control-btn" type="button" class="ctrl-btn">제어 설정</button>
+                  </div>
+                </div>
+                <div class="kt-drawer-row">
+                  <div class="room-lifecycle-controls" role="group" aria-label="채팅방 보관 및 영구 삭제">
+                    <button id="room-archive-btn" type="button" class="ctrl-btn">📦 이 방 보관</button>
+                    <details id="room-delete-details" class="room-delete-box">
+                      <summary>🗑 이 방 영구 삭제 (복구 불가)</summary>
+                      <div class="room-delete-body">
+                        <div id="room-delete-target-label" class="muted small-note">삭제할 주제 회의방을 먼저 선택하세요.</div>
+                        <label class="checkbox-row">
+                          <input id="room-delete-confirm-chk" type="checkbox" />
+                          <span>선택한 방과 모든 대화·회의록을 영구 삭제합니다(복구 불가).</span>
+                        </label>
+                        <div class="studio-actions">
+                          <button id="room-delete-submit-btn" type="button" class="danger">영구 삭제 실행</button>
+                        </div>
+                      </div>
+                    </details>
                   </div>
                 </div>
                 <details id="decision-details" class="decision-box">

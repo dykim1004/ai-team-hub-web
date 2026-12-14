@@ -192,6 +192,7 @@
     let lastRenderedChatRoom = null;
     let forceScrollToBottom = false;
     let cmdStatusExpanded = false;
+    let archiveGroupExpanded = false;
     let pendingPollTimer = null;
     let pendingPollAttempts = 0;
     let pendingPollExhausted = false;
@@ -317,8 +318,14 @@
       chatOpenControlBtn: doc.getElementById("chat-open-control-btn"),
       chatDrawerCopyPubkeyBtn: doc.getElementById("chat-drawer-copy-pubkey-btn"),
       chatDrawerControlBtn: doc.getElementById("chat-drawer-control-btn"),
+      chatRefreshBtn: doc.getElementById("chat-refresh-btn"),
       chatMoreBtn: doc.getElementById("chat-more-btn"),
       chatMoreDrawer: doc.getElementById("chat-more-drawer"),
+      roomArchiveBtn: doc.getElementById("room-archive-btn"),
+      roomDeleteDetails: doc.getElementById("room-delete-details"),
+      roomDeleteTargetLabel: doc.getElementById("room-delete-target-label"),
+      roomDeleteConfirmChk: doc.getElementById("room-delete-confirm-chk"),
+      roomDeleteSubmitBtn: doc.getElementById("room-delete-submit-btn"),
       composerTargetSelect: doc.getElementById("composer-target-select"),
       controlAuthDetails: doc.getElementById("control-auth-details"),
       controlPrInput: doc.getElementById("control-pr-input"),
@@ -387,10 +394,23 @@
       els.composerTargets && els.composerTargets.querySelectorAll
         ? Array.from(els.composerTargets.querySelectorAll("[data-target]"))
         : [];
-    const meetingActionBtns =
-      els.meetingComposer && els.meetingComposer.querySelectorAll
-        ? Array.from(els.meetingComposer.querySelectorAll("[data-meeting-action]"))
-        : [];
+    const meetingActionBtns = Array.from(
+      new Set([
+        ...(doc.querySelectorAll ? Array.from(doc.querySelectorAll("[data-meeting-action]")) : []),
+        ...(els.chatMoreDrawer && els.chatMoreDrawer.querySelectorAll
+          ? Array.from(els.chatMoreDrawer.querySelectorAll("[data-meeting-action]"))
+          : []),
+        ...(els.meetingComposer && els.meetingComposer.querySelectorAll
+          ? Array.from(els.meetingComposer.querySelectorAll("[data-meeting-action]"))
+          : []),
+      ])
+    );
+
+    function setLoadingButtonsDisabled(disabled) {
+      if (els.connectBtn) els.connectBtn.disabled = disabled;
+      if (els.refreshBtn) els.refreshBtn.disabled = disabled;
+      if (els.chatRefreshBtn) els.chatRefreshBtn.disabled = disabled;
+    }
 
     function setVisible(node, visible) {
       if (!node) return;
@@ -892,17 +912,27 @@
     function syncCommandButtonsDisabled() {
       const room = getSelectedChatRoom(currentModel);
       const controllable = isControllableMeetingRoom(room);
+      const activeMeeting = isActiveMeetingRoom(room);
       if (els.newRoomSubmitBtn) {
         els.newRoomSubmitBtn.disabled = commandSubmitInFlight;
       }
       for (const btn of meetingActionBtns) {
-        btn.disabled = commandSubmitInFlight || !controllable;
+        btn.disabled = commandSubmitInFlight || !activeMeeting;
       }
       if (els.composerSendBtn) {
-        els.composerSendBtn.disabled = commandSubmitInFlight || !controllable;
+        els.composerSendBtn.disabled = commandSubmitInFlight || !activeMeeting;
       }
       if (els.decisionSubmitBtn) {
-        els.decisionSubmitBtn.disabled = commandSubmitInFlight || !controllable;
+        els.decisionSubmitBtn.disabled = commandSubmitInFlight || !activeMeeting;
+      }
+      if (els.roomArchiveBtn) {
+        els.roomArchiveBtn.disabled = commandSubmitInFlight || !controllable;
+      }
+      if (els.roomDeleteSubmitBtn) {
+        els.roomDeleteSubmitBtn.disabled = commandSubmitInFlight || !controllable;
+      }
+      if (els.roomDeleteConfirmChk) {
+        els.roomDeleteConfirmChk.disabled = !controllable;
       }
     }
 
@@ -1216,6 +1246,17 @@
           ) {
             pendingAutoSelectRoomId = String(ack.roomId);
           }
+          if (
+            wasPending &&
+            ack.op === "delete_topic_room" &&
+            ack.status === "executed" &&
+            ack.roomId
+          ) {
+            const cur = getSelectedChatRoom(currentModel);
+            if (cur && cur.id === String(ack.roomId)) {
+              selectChatRoom("all", { fromAutoSelect: true });
+            }
+          }
         }
         if (recentCommands.length > MAX_RECENT_COMMANDS) {
           recentCommands = recentCommands.slice(0, MAX_RECENT_COMMANDS);
@@ -1293,11 +1334,21 @@
       );
     }
 
+    function isArchivedMeetingRoom(room) {
+      return Boolean(isControllableMeetingRoom(room) && room.meeting && room.meeting.archived);
+    }
+
+    function isActiveMeetingRoom(room) {
+      return Boolean(isControllableMeetingRoom(room) && !isArchivedMeetingRoom(room));
+    }
+
     function updateComposerUi(model) {
       if (!els.meetingComposer) return;
       const room = getSelectedChatRoom(model);
       const controllable = isControllableMeetingRoom(room);
-      const isAiMode = Boolean(controllable && room.meeting && room.meeting.mode === "ai_discussion");
+      const archived = isArchivedMeetingRoom(room);
+      const activeMeeting = isActiveMeetingRoom(room);
+      const isAiMode = Boolean(activeMeeting && room.meeting && room.meeting.mode === "ai_discussion");
 
       syncTargetButtons(composerTargetBtns, composerTargets, isAiMode);
       if (els.composerTargetSelect) {
@@ -1314,11 +1365,13 @@
           activeTargets.length === 1 && ["all", "muse", "dot", "pickle"].includes(activeTargets[0])
             ? activeTargets[0]
             : "all";
-        els.composerTargetSelect.disabled = !controllable;
+        els.composerTargetSelect.disabled = !activeMeeting;
       }
 
       if (els.composerRoomLabel) {
-        if (controllable) {
+        if (archived) {
+          els.composerRoomLabel.textContent = `${room.name} (보관됨)`;
+        } else if (activeMeeting) {
           els.composerRoomLabel.textContent = room.name;
         } else if (room) {
           els.composerRoomLabel.textContent = `${room.name} (읽기 전용)`;
@@ -1327,7 +1380,10 @@
         }
       }
       if (els.composerRoomHint) {
-        if (controllable) {
+        if (archived) {
+          els.composerRoomHint.textContent =
+            "보관된 방입니다 — 대화·회의록은 보존되며 '⋯' 메뉴에서 보관 해제(복원)하거나 영구 삭제할 수 있습니다.";
+        } else if (activeMeeting) {
           const m = room.meeting || {};
           const modeTxt = m.mode === "ai_discussion" ? "AI 토론" : "사용자 주도";
           const statusMap = { running: "진행 중", paused: "일시정지", stopped: "중지", idle: "대기" };
@@ -1339,6 +1395,20 @@
         } else {
           els.composerRoomHint.textContent =
             "왼쪽에서 주제 회의방을 선택하거나 '+ 새 대화'를 눌러 바로 대화를 시작하세요.";
+        }
+      }
+
+      if (els.roomArchiveBtn) {
+        els.roomArchiveBtn.textContent = archived ? "📂 보관 해제(복원)" : "📦 이 방 보관";
+      }
+      if (els.roomDeleteTargetLabel) {
+        if (controllable) {
+          els.roomDeleteTargetLabel.textContent = `삭제 대상: "${room.name}" (방 ID: ${room.id})`;
+        } else if (room) {
+          els.roomDeleteTargetLabel.textContent =
+            "기존 직접 연결 방·레거시 브릿지 방은 보호 대상이므로 삭제할 수 없습니다.";
+        } else {
+          els.roomDeleteTargetLabel.textContent = "삭제할 주제 회의방을 먼저 선택하세요.";
         }
       }
 
@@ -1372,6 +1442,8 @@
       if (els.decisionContentInput) els.decisionContentInput.value = "";
       if (els.decisionConfirmChk) els.decisionConfirmChk.checked = false;
       if (els.decisionDetails) els.decisionDetails.open = false;
+      if (els.roomDeleteConfirmChk) els.roomDeleteConfirmChk.checked = false;
+      if (els.roomDeleteDetails) els.roomDeleteDetails.open = false;
       recentCommands = [];
       renderCommandStatusList();
       showCommandFeedback("", "");
@@ -1385,6 +1457,7 @@
       lastRenderedChatRoom = null;
       forceScrollToBottom = false;
       cmdStatusExpanded = false;
+      archiveGroupExpanded = false;
       stopPendingCommandPoll({ resetAttempts: true });
       currentModel = null;
       setVisible(els.dashboardContent, false);
@@ -1451,8 +1524,7 @@
       els.tokenInput.value = "";
       els.rememberSession.checked = false;
       purgeSessionStorageTokens();
-      els.connectBtn.disabled = false;
-      els.refreshBtn.disabled = false;
+      setLoadingButtonsDisabled(false);
       clearAllDashboardDom();
       setAuthExpanded(true);
       syncAuthControls();
@@ -2658,8 +2730,13 @@
     }
 
     function selectChatRoom(roomKey, opts) {
+      const nextKey = roomKey || "all";
       if (!(opts && opts.fromAutoSelect)) {
         pendingAutoSelectRoomId = null;
+      }
+      if (nextKey !== chatRoomFilter) {
+        if (els.roomDeleteConfirmChk) els.roomDeleteConfirmChk.checked = false;
+        if (els.roomDeleteDetails) els.roomDeleteDetails.open = false;
       }
       if (els.newRoomPanel && !els.newRoomPanel.hidden) {
         setVisible(els.newRoomPanel, false);
@@ -2668,7 +2745,7 @@
           els.newRoomToggleBtn.setAttribute("aria-expanded", "false");
         }
       }
-      chatRoomFilter = roomKey || "all";
+      chatRoomFilter = nextKey;
       if (els.chatRoomSelect) {
         els.chatRoomSelect.value = chatRoomFilter;
       }
@@ -2709,6 +2786,136 @@
       return { glyph: (label[0] || "A").toUpperCase(), cls: "av-other", name: label, role: "" };
     }
 
+    function formatParticipantName(rawKey) {
+      const clean = String(rawKey || "").trim();
+      const lower = clean.toLowerCase();
+      if (lower === "all" || clean === "전체") return "전체";
+      if (lower === "owner" || clean === "방장" || clean === "나") return "방장";
+      if (lower === "dot") return "DOT";
+      if (lower === "muse") return "Muse";
+      if (lower === "pickle") return "Pickle";
+      return clean || "알 수 없음";
+    }
+
+    function resolveMessageTargetLabel(m, room, originSenderByQuestionId) {
+      const senderKey = String((m && m.senderKey) || "").toLowerCase();
+      let rawTargets = Array.isArray(m && m.to) ? m.to.slice() : [];
+      if (rawTargets.length === 0 && Array.isArray(m && m.dispatches) && m.dispatches.length > 0) {
+        rawTargets = m.dispatches.map((d) => d.target);
+      }
+      if (rawTargets.length === 0 && m && m.replyTo && originSenderByQuestionId) {
+        const origin = originSenderByQuestionId.get(m.replyTo);
+        if (origin && origin !== senderKey) {
+          rawTargets = [origin];
+        }
+      }
+      if (rawTargets.length === 0 && m && typeof m.body === "string") {
+        const mentionRe = /(?:^|[\s([「])@(all|dot|muse|pickle)\b/gi;
+        let mm;
+        while ((mm = mentionRe.exec(m.body)) !== null) {
+          rawTargets.push(mm[1].toLowerCase());
+        }
+      }
+
+      const unique = [];
+      const seen = new Set();
+      for (const t of rawTargets) {
+        const norm = String(t || "").trim().toLowerCase();
+        if (!norm || seen.has(norm)) continue;
+        if (norm !== "all" && norm === senderKey) continue;
+        seen.add(norm);
+        unique.push(norm);
+      }
+      if (unique.length === 0) {
+        return "";
+      }
+      if (seen.has("all")) {
+        return "전체";
+      }
+      if (seen.has("dot") && seen.has("muse") && seen.has("pickle")) {
+        return "전체";
+      }
+      if (
+        room &&
+        room.meeting &&
+        room.meeting.mode === "ai_discussion" &&
+        Array.isArray(room.meeting.speakOrder) &&
+        room.meeting.speakOrder.length >= 2 &&
+        room.meeting.speakOrder.every((p) => seen.has(String(p || "").toLowerCase()))
+      ) {
+        return "전체";
+      }
+      return unique.map(formatParticipantName).join(" · ");
+    }
+
+    function formatDispatchChip(d) {
+      const name = formatParticipantName(d && d.target);
+      const st = String((d && d.state) || "pending").toLowerCase();
+      if (st === "answered") {
+        return { cls: "st-answered", text: `✓ ${name}`, title: `${name} 응답 완료` };
+      }
+      if (st === "reserved") {
+        return { cls: "st-reserved", text: `✍ ${name} 작성 중`, title: `${name} 응답 작성 중` };
+      }
+      if (st === "cancelled") {
+        return { cls: "st-cancelled", text: `— ${name} 취소`, title: `${name} 호출 취소됨` };
+      }
+      return { cls: "st-pending", text: `⏳ ${name} 대기`, title: `${name} 응답 대기 중` };
+    }
+
+    function buildRoomPillButton(r, lastByRoom, statusMap) {
+      const isArchived = Boolean(r.meeting && r.meeting.archived);
+      let tag = "";
+      if (isArchived) {
+        tag = "보관됨";
+      } else if (r.mode === "meeting") {
+        const st = r.meeting ? statusMap[r.meeting.status] || r.meeting.status : "회의실";
+        tag = st;
+      } else if (r.mode === "direct") {
+        tag = "직접 연결";
+      } else {
+        tag = "브릿지";
+      }
+      const lastMsg = lastByRoom.get(r.key);
+      const btn = el("button", `room-pill kt-room-item${isArchived ? " is-archived" : ""}`);
+      btn.type = "button";
+      btn.dataset.roomKey = r.key;
+      const isActive = chatRoomFilter === r.key;
+      btn.classList.toggle("active", isActive);
+      if (btn.setAttribute) {
+        btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+      }
+      const cleanTitle = String(r.name || "방").replace(/^주제방:\s*/, "");
+      const avGlyph = isArchived ? "📦" : (cleanTitle[0] || "#").toUpperCase();
+      const avCls = isArchived
+        ? "mode-archived"
+        : r.mode === "meeting"
+        ? "mode-meeting"
+        : r.mode === "direct"
+        ? "mode-direct"
+        : "";
+      btn.appendChild(el("span", `kt-room-avatar ${avCls}`.trim(), avGlyph));
+
+      const textWrap = el("span", "kt-room-text");
+      const row1 = el("span", "kt-room-row1");
+      row1.appendChild(el("span", "kt-room-name", r.name));
+      const timeStr = lastMsg ? formatShortChatTime(lastMsg.time) : "";
+      if (timeStr) {
+        row1.appendChild(el("span", "kt-room-time", timeStr));
+      }
+      textWrap.appendChild(row1);
+      const snippet = lastMsg
+        ? `${lastMsg.senderLabel}: ${String(lastMsg.body || "").replace(/\s+/g, " ").trim()}`
+        : tag;
+      textWrap.appendChild(el("span", "kt-room-snippet", snippet));
+      btn.appendChild(textWrap);
+
+      btn.addEventListener("click", function () {
+        selectChatRoom(r.key);
+      });
+      return btn;
+    }
+
     function renderChatRoomPills(chat) {
       if (!els.chatRoomPills) return;
       clearChildren(els.chatRoomPills);
@@ -2717,6 +2924,16 @@
       for (const m of chat.messages || []) {
         if (m && m.roomKey) {
           lastByRoom.set(m.roomKey, m);
+        }
+      }
+
+      const activeRooms = [];
+      const archivedRooms = [];
+      for (const r of chat.rooms || []) {
+        if (r && r.meeting && r.meeting.archived) {
+          archivedRooms.push(r);
+        } else {
+          activeRooms.push(r);
         }
       }
 
@@ -2729,7 +2946,11 @@
       const allAv = el("span", "kt-room-avatar mode-all", "#");
       const allText = el("span", "kt-room-text");
       const allRow1 = el("span", "kt-room-row1");
-      allRow1.appendChild(el("span", "kt-room-name", `전체 방 (${chat.rooms.length})`));
+      const allLabel =
+        archivedRooms.length > 0
+          ? `전체 방 (${activeRooms.length} · 보관 ${archivedRooms.length})`
+          : `전체 방 (${chat.rooms.length})`;
+      allRow1.appendChild(el("span", "kt-room-name", allLabel));
       allText.appendChild(allRow1);
       allText.appendChild(el("span", "kt-room-snippet", `전체 메시지 ${(chat.messages || []).length}건`));
       allBtn.appendChild(allAv);
@@ -2745,49 +2966,24 @@
         stopped: "중지",
         idle: "대기",
       };
-      for (const r of chat.rooms) {
-        let tag = "";
-        if (r.mode === "meeting") {
-          const st = r.meeting ? statusMap[r.meeting.status] || r.meeting.status : "회의실";
-          tag = st;
-        } else if (r.mode === "direct") {
-          tag = "직접 연결";
-        } else {
-          tag = "브릿지";
-        }
-        const lastMsg = lastByRoom.get(r.key);
-        const btn = el("button", "room-pill kt-room-item");
-        btn.type = "button";
-        btn.dataset.roomKey = r.key;
-        const isActive = chatRoomFilter === r.key;
-        btn.classList.toggle("active", isActive);
-        if (btn.setAttribute) {
-          btn.setAttribute("aria-pressed", isActive ? "true" : "false");
-        }
-        const cleanTitle = String(r.name || "방").replace(/^주제방:\s*/, "");
-        const avGlyph = (cleanTitle[0] || "#").toUpperCase();
-        const avCls =
-          r.mode === "meeting" ? "mode-meeting" : r.mode === "direct" ? "mode-direct" : "";
-        btn.appendChild(el("span", `kt-room-avatar ${avCls}`.trim(), avGlyph));
+      for (const r of activeRooms) {
+        els.chatRoomPills.appendChild(buildRoomPillButton(r, lastByRoom, statusMap));
+      }
 
-        const textWrap = el("span", "kt-room-text");
-        const row1 = el("span", "kt-room-row1");
-        row1.appendChild(el("span", "kt-room-name", r.name));
-        const timeStr = lastMsg ? formatShortChatTime(lastMsg.time) : "";
-        if (timeStr) {
-          row1.appendChild(el("span", "kt-room-time", timeStr));
-        }
-        textWrap.appendChild(row1);
-        const snippet = lastMsg
-          ? `${lastMsg.senderLabel}: ${String(lastMsg.body || "").replace(/\s+/g, " ").trim()}`
-          : tag;
-        textWrap.appendChild(el("span", "kt-room-snippet", snippet));
-        btn.appendChild(textWrap);
-
-        btn.addEventListener("click", function () {
-          selectChatRoom(r.key);
+      if (archivedRooms.length > 0) {
+        const viewingArchived = archivedRooms.some((r) => r.key === chatRoomFilter);
+        const details = el("details", "kt-archive-group");
+        details.open = Boolean(archiveGroupExpanded || viewingArchived);
+        details.addEventListener("toggle", function () {
+          archiveGroupExpanded = Boolean(details.open);
         });
-        els.chatRoomPills.appendChild(btn);
+        details.appendChild(el("summary", "kt-archive-summary", `📦 보관함 (${archivedRooms.length})`));
+        const list = el("div", "kt-archive-list");
+        for (const r of archivedRooms) {
+          list.appendChild(buildRoomPillButton(r, lastByRoom, statusMap));
+        }
+        details.appendChild(list);
+        els.chatRoomPills.appendChild(details);
       }
     }
 
@@ -2816,7 +3012,8 @@
         const validKeys = new Set(["all"]);
         for (const r of chat.rooms) {
           validKeys.add(r.key);
-          const opt = el("option", "", `${r.name} · ${r.source}`);
+          const archPrefix = r.meeting && r.meeting.archived ? "[보관] " : "";
+          const opt = el("option", "", `${archPrefix}${r.name} · ${r.source}`);
           opt.value = r.key;
           els.chatRoomSelect.appendChild(opt);
         }
@@ -2950,19 +3147,31 @@
         els.chatMessages.appendChild(box);
       }
 
+      const roomByKey = new Map();
+      for (const r of chat.rooms || []) {
+        if (r && r.key) {
+          roomByKey.set(r.key, r);
+        }
+      }
+      const originSenderByQuestionId = new Map();
+      for (const msg of chat.messages || []) {
+        if (msg && msg.replyTo && msg.senderKey && !originSenderByQuestionId.has(msg.replyTo)) {
+          originSenderByQuestionId.set(msg.replyTo, String(msg.senderKey).toLowerCase());
+        }
+      }
+
       for (let msgIdx = 0; msgIdx < filtered.length; msgIdx += 1) {
         const m = filtered[msgIdx];
         const msgKey = `${m.roomKey || ""}:${m.id !== undefined && m.id !== null ? m.id : m.time || msgIdx}:${m.senderKey || ""}`;
         const isOwner = m.senderKey === "owner";
+        const msgRoom = roomByKey.get(m.roomKey) || null;
+        const targetLabel = resolveMessageTargetLabel(m, msgRoom, originSenderByQuestionId);
         const shortTime = formatShortChatTime(m.time) || formatChatTime(m.time);
         const fullTime = formatChatTime(m.time);
         const bodyText = m.body || "(내용 없음)";
         const isLongBody = bodyText.length > 200 || bodyText.split("\n").length > 5;
 
         function buildBodyBlock(container) {
-          if (m.to && m.to.length > 0) {
-            container.appendChild(el("div", "kt-reply-tag", `↳ ${m.to.map((t) => `@${t}`).join(" ")}`));
-          }
           let clamped = isLongBody && !expandedMessageKeys.has(msgKey);
           const bodyEl = el("div", "chat-body", bodyText);
           if (clamped) {
@@ -2988,16 +3197,37 @@
 
         if (isOwner) {
           const row = el("article", "chat-msg kt-row is-owner sender-owner");
+          const ownerCol = el("div", "kt-owner-col");
+          const wrap = el("div", "kt-owner-bubble-wrap");
+
           const timeEl = el("span", "kt-time-side", shortTime);
           timeEl.title = fullTime;
-          row.appendChild(timeEl);
+          wrap.appendChild(timeEl);
 
           const bubble = el("div", "kt-bubble kt-bubble-owner");
           if (chatRoomFilter === "all") {
             bubble.appendChild(el("div", "kt-reply-tag", m.roomName));
           }
+          if (targetLabel) {
+            bubble.appendChild(el("div", "kt-to-pill", `나 → ${targetLabel}`));
+          }
           buildBodyBlock(bubble);
-          row.appendChild(bubble);
+          wrap.appendChild(bubble);
+          ownerCol.appendChild(wrap);
+
+          if (Array.isArray(m.dispatches) && m.dispatches.length > 0) {
+            const strip = el("div", "kt-dispatch-strip");
+            strip.setAttribute && strip.setAttribute("aria-label", "에이전트 반응 상태");
+            for (const d of m.dispatches) {
+              const chipInfo = formatDispatchChip(d);
+              const chip = el("span", `kt-dispatch-chip ${chipInfo.cls}`, chipInfo.text);
+              chip.title = chipInfo.title;
+              strip.appendChild(chip);
+            }
+            ownerCol.appendChild(strip);
+          }
+
+          row.appendChild(ownerCol);
           els.chatMessages.appendChild(row);
         } else {
           const meta = getAgentAvatarMeta(m.senderKey, m.senderLabel);
@@ -3011,6 +3241,9 @@
           senderLine.appendChild(el("span", "kt-name", meta.name));
           if (meta.role) {
             senderLine.appendChild(el("span", "kt-role", meta.role));
+          }
+          if (targetLabel) {
+            senderLine.appendChild(el("span", "kt-to-pill", `→ ${targetLabel}`));
           }
           if (chatRoomFilter === "all") {
             senderLine.appendChild(el("span", "chat-room-tag", `${m.roomName} (${m.source})`));
@@ -3110,8 +3343,7 @@
       }
 
       syncAuthControls();
-      els.connectBtn.disabled = true;
-      els.refreshBtn.disabled = true;
+      setLoadingButtonsDisabled(true);
       if (!isAutoPoll) {
         showBanner(els.statusBanner, "Private 저장소에서 최신 대시보드 데이터를 불러오는 중...", "");
         showBanner(els.scopeBanner, "", "");
@@ -3536,8 +3768,7 @@
           if (activeAbortController === controller) {
             activeAbortController = null;
           }
-          els.connectBtn.disabled = false;
-          els.refreshBtn.disabled = false;
+          setLoadingButtonsDisabled(false);
           syncAuthControls();
         }
       }
@@ -3736,6 +3967,12 @@
 
     if (els.chatDrawerControlBtn) {
       els.chatDrawerControlBtn.addEventListener("click", openControlSettingsPanel);
+    }
+
+    if (els.chatRefreshBtn) {
+      els.chatRefreshBtn.addEventListener("click", function () {
+        loadDashboard({ preserveAuthExpanded: true });
+      });
     }
 
     if (els.chatMoreBtn) {
@@ -3942,9 +4179,11 @@
       btn.addEventListener("click", async function () {
         const action = btn.dataset && btn.dataset.meetingAction;
         const room = getSelectedChatRoom(currentModel);
-        if (!isControllableMeetingRoom(room)) {
+        if (!isActiveMeetingRoom(room)) {
           showCommandFeedback(
-            "주제 회의방을 먼저 선택하세요. 기존 직접 연결·브릿지 방은 제어할 수 없습니다.",
+            isArchivedMeetingRoom(room)
+              ? "보관된 방입니다. 먼저 '보관 해제(복원)' 후 회의를 제어하세요."
+              : "주제 회의방을 먼저 선택하세요. 기존 직접 연결·브릿지 방은 제어할 수 없습니다.",
             "error"
           );
           return;
@@ -3957,12 +4196,62 @@
       });
     }
 
-    if (els.composerSendBtn) {
-      els.composerSendBtn.addEventListener("click", async function () {
+    if (els.roomArchiveBtn) {
+      els.roomArchiveBtn.addEventListener("click", async function () {
         const room = getSelectedChatRoom(currentModel);
         if (!isControllableMeetingRoom(room)) {
           showCommandFeedback(
-            "주제 회의방을 먼저 선택하세요. 기존 직접 연결·브릿지 방은 제어할 수 없습니다.",
+            "보관 또는 복원할 주제 회의방을 먼저 선택하세요. 기존 직접 연결·브릿지 방은 대상이 아닙니다.",
+            "error"
+          );
+          return;
+        }
+        const nextArchived = !isArchivedMeetingRoom(room);
+        await submitSignedCommand(
+          "archive_topic_room",
+          { room: room.id, archived: nextArchived },
+          nextArchived ? `${room.name} 방 보관` : `${room.name} 방 복원`
+        );
+      });
+    }
+
+    if (els.roomDeleteSubmitBtn) {
+      els.roomDeleteSubmitBtn.addEventListener("click", async function () {
+        const room = getSelectedChatRoom(currentModel);
+        if (!isControllableMeetingRoom(room)) {
+          showCommandFeedback(
+            "영구 삭제할 주제 회의방을 먼저 선택하세요. 기존 직접 연결·브릿지 방은 보호 대상이므로 삭제할 수 없습니다.",
+            "error"
+          );
+          return;
+        }
+        if (!els.roomDeleteConfirmChk || !els.roomDeleteConfirmChk.checked) {
+          showCommandFeedback(
+            "영구 삭제 확인란을 체크한 뒤 실행하세요(복구 불가).",
+            "error"
+          );
+          return;
+        }
+        const res = await submitSignedCommand(
+          "delete_topic_room",
+          { room: room.id, confirm_name: room.name },
+          `${room.name} 방 영구 삭제`
+        );
+        if (res && res.ok) {
+          if (els.roomDeleteConfirmChk) els.roomDeleteConfirmChk.checked = false;
+          if (els.roomDeleteDetails) els.roomDeleteDetails.open = false;
+        }
+      });
+    }
+
+    if (els.composerSendBtn) {
+      els.composerSendBtn.addEventListener("click", async function () {
+        const room = getSelectedChatRoom(currentModel);
+        if (!isActiveMeetingRoom(room)) {
+          showCommandFeedback(
+            isArchivedMeetingRoom(room)
+              ? "보관된 방입니다. '⋯' 메뉴에서 '보관 해제(복원)' 후 메시지를 보낼 수 있습니다."
+              : "주제 회의방을 먼저 선택하세요. 기존 직접 연결·브릿지 방은 제어할 수 없습니다.",
             "error"
           );
           return;
@@ -4010,8 +4299,13 @@
     if (els.decisionSubmitBtn) {
       els.decisionSubmitBtn.addEventListener("click", async function () {
         const room = getSelectedChatRoom(currentModel);
-        if (!isControllableMeetingRoom(room)) {
-          showCommandFeedback("최종 결정을 기록할 주제 회의방을 먼저 선택하세요.", "error");
+        if (!isActiveMeetingRoom(room)) {
+          showCommandFeedback(
+            isArchivedMeetingRoom(room)
+              ? "보관된 방입니다. 먼저 '보관 해제(복원)' 후 최종 결정을 기록하세요."
+              : "최종 결정을 기록할 주제 회의방을 먼저 선택하세요.",
+            "error"
+          );
           return;
         }
         const content = els.decisionContentInput ? els.decisionContentInput.value.trim() : "";
@@ -4164,15 +4458,13 @@
         stopPendingCommandPoll();
         abortInFlightRequests();
         abortInFlightCommands();
-        els.connectBtn.disabled = false;
-        els.refreshBtn.disabled = false;
+        setLoadingButtonsDisabled(false);
         syncAuthControls();
       });
       winObj.addEventListener("pageshow", function () {
         pageHidden = false;
         if (!activeAbortController) {
-          els.connectBtn.disabled = false;
-          els.refreshBtn.disabled = false;
+          setLoadingButtonsDisabled(false);
         }
         syncAuthControls();
         syncCommandButtonsDisabled();
