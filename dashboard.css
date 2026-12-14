@@ -1002,6 +1002,123 @@ code {
   color: var(--text);
 }
 
+/* Always-visible Control Status Bar & 2-Column Studio Workspace */
+.chat-control-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--warn);
+  background: var(--card-alt);
+}
+
+.chat-control-bar.mode-active {
+  border-left-color: var(--ok);
+}
+
+.chat-control-info {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.chat-control-summary {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.chat-control-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-studio-layout {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+.chat-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--card-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.new-room-cta {
+  width: 100%;
+  min-height: 42px;
+  font-weight: 700;
+}
+
+.sidebar-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  margin-top: 2px;
+}
+
+.chat-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.chat-stream-box {
+  background: var(--card-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (min-width: 900px) {
+  .chat-studio-layout {
+    grid-template-columns: 248px minmax(0, 1fr);
+  }
+
+  .chat-sidebar {
+    position: sticky;
+    top: 76px;
+  }
+
+  .chat-sidebar .room-pills {
+    flex-direction: column;
+    overflow-x: visible;
+    padding: 0;
+    margin-bottom: 0;
+    gap: 6px;
+  }
+
+  .chat-sidebar .room-pill {
+    width: 100%;
+    text-align: left;
+    border-radius: 10px;
+    justify-content: flex-start;
+  }
+
+  .chat-stream-box .chat-stream {
+    max-height: 48vh;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+}
+
 @media (max-width: 440px) {
   .tab-btn {
     flex-direction: column;

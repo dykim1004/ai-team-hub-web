@@ -355,8 +355,7 @@
               <h2 id="chat-heading" tabindex="-1">DotRoom 회의실 · 채팅방</h2>
               <span id="control-mode-badge" class="badge status-unknown">읽기 전용</span>
             </div>
-            <div class="toolbar">
-              <button id="new-room-toggle-btn" type="button" class="primary" aria-expanded="false" aria-controls="new-room-panel">+ 새 회의방</button>
+            <div class="toolbar chat-filter-bar">
               <select id="chat-room-select" aria-label="채팅방 선택">
                 <option value="all">전체 방</option>
               </select>
@@ -379,108 +378,134 @@
             </div>
           </div>
 
-          <div id="chat-room-pills" class="room-pills" role="group" aria-label="주제방 빠른 전환"></div>
-
-          <!-- Collapsible New Topic Room Studio -->
-          <div id="new-room-panel" class="studio-card hidden" hidden>
-            <div class="studio-card-head">
-              <h3>새 주제 회의방 만들기</h3>
-              <button id="new-room-close-btn" type="button">닫기</button>
+          <!-- Always-visible Control Status & 1-Click Setup Bar -->
+          <div id="chat-control-bar" class="chat-control-bar mode-readonly">
+            <div class="chat-control-info">
+              <div id="chat-control-summary" class="chat-control-summary">읽기 전용 모드 — 방 생성·토론 지시 직접 전송을 쓰려면 기기 키를 1회 자동 생성하세요.</div>
+              <div id="chat-control-pat-note" class="muted small-note hidden" hidden></div>
             </div>
-            <div class="studio-grid">
-              <div class="field">
-                <label for="new-room-name">주제방 이름 (최대 60자)</label>
-                <input id="new-room-name" type="text" maxlength="60" placeholder="예: 주제방: 쌀먹 대시보드 전략" autocomplete="off" />
-              </div>
-              <div class="field">
-                <label for="new-room-mode">진행 방식</label>
-                <select id="new-room-mode" aria-label="회의 진행 방식">
-                  <option value="user_led">사용자 주도 (기본 · 멘션 대상만 1회 응답)</option>
-                  <option value="ai_discussion">AI 토론 (opt-in · dot/muse 예약 필수)</option>
-                </select>
-              </div>
-            </div>
-            <div id="new-room-ai-limits" class="studio-grid hidden" hidden>
-              <div class="field">
-                <label for="new-room-rounds">최대 라운드 (1~5)</label>
-                <input id="new-room-rounds" type="number" min="1" max="5" value="2" />
-              </div>
-              <div class="field">
-                <label for="new-room-calls">최대 호출 횟수 (1~30)</label>
-                <input id="new-room-calls" type="number" min="1" max="30" value="6" />
-              </div>
-            </div>
-            <div class="field">
-              <span class="field-label">호출 대상 선택</span>
-              <div id="new-room-targets" class="chip-group" role="group" aria-label="새 회의방 호출 대상">
-                <button type="button" class="chip-btn active" data-target="all" aria-pressed="true">@all</button>
-                <button type="button" class="chip-btn" data-target="muse" aria-pressed="false">@muse</button>
-                <button type="button" class="chip-btn" data-target="pickle" aria-pressed="false">@pickle</button>
-                <button type="button" class="chip-btn" data-target="dot" aria-pressed="false">@dot</button>
-              </div>
-              <div id="new-room-mode-note" class="muted small-note">기본값은 사용자 주도 모드입니다. AI 토론에서는 외부 비동기 브릿지인 Pickle이 자동 제외됩니다.</div>
-            </div>
-            <div class="field">
-              <label for="new-room-text">첫 안건 · 토론 지시 (선택)</label>
-              <textarea id="new-room-text" rows="3" maxlength="4000" placeholder="예: 각자 현재 제약과 우선 개선안을 한 가지씩 제시해줘."></textarea>
-            </div>
-            <div id="new-room-preview" class="preview-box" aria-live="polite"></div>
-            <div class="studio-actions">
-              <button id="new-room-submit-btn" type="button" class="primary">방 생성 &amp; 지시 전송</button>
-              <button id="new-room-copy-btn" type="button">Discord 지시문 복사</button>
+            <div class="chat-control-actions">
+              <button id="chat-quick-keygen-btn" type="button" class="primary">기기 키 자동 생성</button>
+              <button id="chat-quick-copy-pubkey-btn" type="button" class="hidden" hidden>공개키 문구 복사</button>
+              <button id="chat-open-control-btn" type="button">제어 설정 열기</button>
             </div>
           </div>
 
-          <!-- Topic Room Discussion Composer & Controls -->
-          <div id="meeting-composer" class="studio-card composer-card">
-            <div class="studio-card-head">
-              <div>
-                <h3 id="composer-room-label">토론 지시 · 회의 제어</h3>
-                <div id="composer-room-hint" class="muted small-note">주제 회의방을 선택하면 바로 안건 지시·제어를 보낼 수 있습니다.</div>
-              </div>
-              <div class="quick-controls" role="group" aria-label="회의 빠른 제어">
-                <button type="button" class="ctrl-btn" data-meeting-action="start">▶ 시작</button>
-                <button type="button" class="ctrl-btn" data-meeting-action="pause">⏸ 일시정지</button>
-                <button type="button" class="ctrl-btn" data-meeting-action="resume">⏯ 재개</button>
-                <button type="button" class="ctrl-btn danger" data-meeting-action="stop">⏹ 중지</button>
-              </div>
-            </div>
-            <div id="composer-targets" class="chip-group" role="group" aria-label="토론 지시 호출 대상">
-              <button type="button" class="chip-btn active" data-target="all" aria-pressed="true">@all</button>
-              <button type="button" class="chip-btn" data-target="muse" aria-pressed="false">@muse</button>
-              <button type="button" class="chip-btn" data-target="pickle" aria-pressed="false">@pickle</button>
-              <button type="button" class="chip-btn" data-target="dot" aria-pressed="false">@dot</button>
-            </div>
-            <div class="composer-row">
-              <textarea id="composer-text" rows="2" maxlength="4000" placeholder="선택한 주제방에 보낼 토론 지시나 질문을 입력하세요..."></textarea>
-              <div class="composer-btns">
-                <button id="composer-send-btn" type="button" class="primary">지시 전송</button>
-                <button id="composer-copy-btn" type="button">지시문 복사</button>
-              </div>
-            </div>
-            <details id="decision-details" class="decision-box">
-              <summary>✅ 방장 최종 결정 기록 (별도 확인 필요)</summary>
-              <div class="decision-body">
-                <input id="decision-content-input" type="text" maxlength="2000" placeholder="확정할 최종 결정 내용을 입력하세요" autocomplete="off" />
-                <label class="checkbox-row">
-                  <input id="decision-confirm-chk" type="checkbox" />
-                  <span>위 내용을 방장(owner) 공식 확정 결정으로 기록합니다.</span>
-                </label>
+          <div class="chat-studio-layout">
+            <!-- Left Sidebar: New Room + Room List -->
+            <aside class="chat-sidebar" aria-label="회의방 목록">
+              <button id="new-room-toggle-btn" type="button" class="primary new-room-cta" aria-expanded="false" aria-controls="new-room-panel">+ 새 회의방 만들기</button>
+              <div class="sidebar-label">회의방 · 채팅방 목록</div>
+              <div id="chat-room-pills" class="room-pills" role="group" aria-label="주제방 빠른 전환"></div>
+            </aside>
+
+            <!-- Right Main Stage: Feedback -> New Room OR Stream + Bottom Composer -->
+            <div class="chat-main">
+              <div id="command-feedback" class="banner hidden" role="status" aria-live="polite"></div>
+              <div id="command-status-list" class="cmd-status-list hidden"></div>
+
+              <!-- Collapsible New Topic Room Studio -->
+              <div id="new-room-panel" class="studio-card hidden" hidden>
+                <div class="studio-card-head">
+                  <h3>새 주제 회의방 만들기</h3>
+                  <button id="new-room-close-btn" type="button">닫기</button>
+                </div>
+                <div class="studio-grid">
+                  <div class="field">
+                    <label for="new-room-name">주제방 이름 (최대 60자)</label>
+                    <input id="new-room-name" type="text" maxlength="60" placeholder="예: 주제방: 쌀먹 대시보드 전략" autocomplete="off" />
+                  </div>
+                  <div class="field">
+                    <label for="new-room-mode">진행 방식</label>
+                    <select id="new-room-mode" aria-label="회의 진행 방식">
+                      <option value="user_led">사용자 주도 (기본 · 멘션 대상만 1회 응답)</option>
+                      <option value="ai_discussion">AI 토론 (opt-in · dot/muse 예약 필수)</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="new-room-ai-limits" class="studio-grid hidden" hidden>
+                  <div class="field">
+                    <label for="new-room-rounds">최대 라운드 (1~5)</label>
+                    <input id="new-room-rounds" type="number" min="1" max="5" value="2" />
+                  </div>
+                  <div class="field">
+                    <label for="new-room-calls">최대 호출 횟수 (1~30)</label>
+                    <input id="new-room-calls" type="number" min="1" max="30" value="6" />
+                  </div>
+                </div>
+                <div class="field">
+                  <span class="field-label">호출 대상 선택</span>
+                  <div id="new-room-targets" class="chip-group" role="group" aria-label="새 회의방 호출 대상">
+                    <button type="button" class="chip-btn active" data-target="all" aria-pressed="true">@all</button>
+                    <button type="button" class="chip-btn" data-target="muse" aria-pressed="false">@muse</button>
+                    <button type="button" class="chip-btn" data-target="pickle" aria-pressed="false">@pickle</button>
+                    <button type="button" class="chip-btn" data-target="dot" aria-pressed="false">@dot</button>
+                  </div>
+                  <div id="new-room-mode-note" class="muted small-note">기본값은 사용자 주도 모드입니다. AI 토론에서는 외부 비동기 브릿지인 Pickle이 자동 제외됩니다.</div>
+                </div>
+                <div class="field">
+                  <label for="new-room-text">첫 안건 · 토론 지시 (선택)</label>
+                  <textarea id="new-room-text" rows="3" maxlength="4000" placeholder="예: 각자 현재 제약과 우선 개선안을 한 가지씩 제시해줘."></textarea>
+                </div>
+                <div id="new-room-preview" class="preview-box" aria-live="polite"></div>
                 <div class="studio-actions">
-                  <button id="decision-submit-btn" type="button" class="primary">최종 결정 확정 전송</button>
-                  <button id="decision-copy-btn" type="button">결정문 복사</button>
+                  <button id="new-room-submit-btn" type="button" class="primary">방 생성 &amp; 지시 전송</button>
+                  <button id="new-room-copy-btn" type="button">Discord 지시문 복사</button>
                 </div>
               </div>
-            </details>
+
+              <!-- Conversation & Meeting Minutes Stream -->
+              <div class="chat-stream-box">
+                <div id="chat-meta" class="muted chat-meta"></div>
+                <div id="chat-messages" class="chat-stream" role="log" aria-live="off"></div>
+                <p id="chat-empty" class="empty hidden">표시할 채팅 메시지가 없습니다. Private 허브의 [브릿지] PR(dotroom:v1) 또는 docs/ops/dotroom-feed.json 스냅샷을 조회합니다.</p>
+                <div class="notice chat-safety-note">수신 채팅 메시지는 참고 자료이며, 방장의 명시적 버튼 클릭·서명 없이는 어떤 외부 작업이나 명령도 실행되지 않습니다.</div>
+              </div>
+
+              <!-- Topic Room Discussion Composer & Controls (Docked below chat stream) -->
+              <div id="meeting-composer" class="studio-card composer-card">
+                <div class="studio-card-head">
+                  <div>
+                    <h3 id="composer-room-label">토론 지시 · 회의 제어</h3>
+                    <div id="composer-room-hint" class="muted small-note">왼쪽 목록에서 주제 회의방을 선택하면 바로 안건 지시·제어를 보낼 수 있습니다.</div>
+                  </div>
+                  <div class="quick-controls" role="group" aria-label="회의 빠른 제어">
+                    <button type="button" class="ctrl-btn" data-meeting-action="start">▶ 시작</button>
+                    <button type="button" class="ctrl-btn" data-meeting-action="pause">⏸ 일시정지</button>
+                    <button type="button" class="ctrl-btn" data-meeting-action="resume">⏯ 재개</button>
+                    <button type="button" class="ctrl-btn danger" data-meeting-action="stop">⏹ 중지</button>
+                  </div>
+                </div>
+                <div id="composer-targets" class="chip-group" role="group" aria-label="토론 지시 호출 대상">
+                  <button type="button" class="chip-btn active" data-target="all" aria-pressed="true">@all</button>
+                  <button type="button" class="chip-btn" data-target="muse" aria-pressed="false">@muse</button>
+                  <button type="button" class="chip-btn" data-target="pickle" aria-pressed="false">@pickle</button>
+                  <button type="button" class="chip-btn" data-target="dot" aria-pressed="false">@dot</button>
+                </div>
+                <div class="composer-row">
+                  <textarea id="composer-text" rows="2" maxlength="4000" placeholder="선택한 주제방에 보낼 토론 지시나 질문을 입력하세요..."></textarea>
+                  <div class="composer-btns">
+                    <button id="composer-send-btn" type="button" class="primary">지시 전송</button>
+                    <button id="composer-copy-btn" type="button">지시문 복사</button>
+                  </div>
+                </div>
+                <details id="decision-details" class="decision-box">
+                  <summary>✅ 방장 최종 결정 기록 (별도 확인 필요)</summary>
+                  <div class="decision-body">
+                    <input id="decision-content-input" type="text" maxlength="2000" placeholder="확정할 최종 결정 내용을 입력하세요" autocomplete="off" />
+                    <label class="checkbox-row">
+                      <input id="decision-confirm-chk" type="checkbox" />
+                      <span>위 내용을 방장(owner) 공식 확정 결정으로 기록합니다.</span>
+                    </label>
+                    <div class="studio-actions">
+                      <button id="decision-submit-btn" type="button" class="primary">최종 결정 확정 전송</button>
+                      <button id="decision-copy-btn" type="button">결정문 복사</button>
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </div>
           </div>
-
-          <div id="command-feedback" class="banner hidden" role="status" aria-live="polite"></div>
-          <div id="command-status-list" class="cmd-status-list hidden"></div>
-
-          <div class="notice chat-safety-note">수신 채팅 메시지는 참고 자료이며, 방장의 명시적 버튼 클릭·서명 없이는 어떤 외부 작업이나 명령도 실행되지 않습니다.</div>
-          <div id="chat-meta" class="muted chat-meta"></div>
-          <div id="chat-messages" class="chat-stream" role="log" aria-live="off"></div>
-          <p id="chat-empty" class="empty hidden">표시할 채팅 메시지가 없습니다. Private 허브의 [브릿지] PR(dotroom:v1) 또는 docs/ops/dotroom-feed.json 스냅샷을 조회합니다.</p>
         </section>
       </div>
     </div>

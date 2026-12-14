@@ -262,6 +262,12 @@
       agentsEmptyFilter: doc.getElementById("agents-empty-filter"),
       chatHeading: doc.getElementById("chat-heading"),
       controlModeBadge: doc.getElementById("control-mode-badge"),
+      chatControlBar: doc.getElementById("chat-control-bar"),
+      chatControlSummary: doc.getElementById("chat-control-summary"),
+      chatControlPatNote: doc.getElementById("chat-control-pat-note"),
+      chatQuickKeygenBtn: doc.getElementById("chat-quick-keygen-btn"),
+      chatQuickCopyPubkeyBtn: doc.getElementById("chat-quick-copy-pubkey-btn"),
+      chatOpenControlBtn: doc.getElementById("chat-open-control-btn"),
       controlAuthDetails: doc.getElementById("control-auth-details"),
       controlPrInput: doc.getElementById("control-pr-input"),
       controlKeyIdInput: doc.getElementById("control-key-id-input"),
@@ -740,6 +746,7 @@
         els.generatedKeyStatus.textContent = "";
       }
       setVisible(els.generatedKeyBox, false);
+      setVisible(els.chatQuickCopyPubkeyBtn, false);
     }
 
     function generateRandomControlSecret() {
@@ -764,6 +771,35 @@
       }
       setVisible(els.disableControlBtn, controlState.enabled);
       setVisible(els.deleteSavedKeyBtn, hasSavedDeviceKey);
+      if (els.chatControlBar) {
+        els.chatControlBar.classList.toggle("mode-active", controlState.enabled);
+        els.chatControlBar.classList.toggle("mode-readonly", !controlState.enabled);
+      }
+      if (els.chatControlSummary) {
+        if (controlState.enabled && controlState.pr) {
+          const storeTxt = controlState.persisted ? "기기 자동 보관" : "메모리 전용";
+          els.chatControlSummary.textContent = `제어 모드 활성 · PR #${controlState.pr} (키 ${controlState.keyId} · ${storeTxt}) — 왼쪽에서 주제방을 선택하거나 '+ 새 회의방 만들기'를 누르세요.`;
+        } else {
+          els.chatControlSummary.textContent =
+            "읽기 전용 모드 — 방 생성·토론 지시 직접 전송을 쓰려면 오른쪽 '기기 키 자동 생성'을 누르세요.";
+        }
+      }
+      setVisible(els.chatQuickKeygenBtn, !controlState.enabled);
+      setVisible(
+        els.chatQuickCopyPubkeyBtn,
+        Boolean(controlState.enabled && pendingOneTimeGeneratedSecret)
+      );
+      if (els.chatControlPatNote) {
+        const missingPrPerm = Boolean(currentModel && currentModel.prs && !currentModel.prs.fetched);
+        if (missingPrPerm) {
+          els.chatControlPatNote.textContent =
+            "참고: 현재 PAT로 PR 조회가 안 됩니다(Pull requests 권한 미부여). 직접 방 생성·지시 전송을 쓰려면 Fine-grained PAT에 Pull requests: Read & Write 권한이 필요합니다.";
+          setVisible(els.chatControlPatNote, true);
+        } else {
+          els.chatControlPatNote.textContent = "";
+          setVisible(els.chatControlPatNote, false);
+        }
+      }
       if (els.rememberSession) {
         if (controlState.enabled) {
           els.rememberSession.checked = false;
@@ -1040,8 +1076,13 @@
       newRoomTargets = new Set(["all"]);
       composerTargets = new Set(["all"]);
       setVisible(els.newRoomPanel, false);
+      setVisible(els.meetingComposer, true);
       if (els.newRoomToggleBtn && els.newRoomToggleBtn.setAttribute) {
         els.newRoomToggleBtn.setAttribute("aria-expanded", "false");
+      }
+      if (els.chatControlPatNote) {
+        els.chatControlPatNote.textContent = "";
+        setVisible(els.chatControlPatNote, false);
       }
       if (els.composerText) els.composerText.value = "";
       if (els.decisionContentInput) els.decisionContentInput.value = "";
@@ -1465,11 +1506,10 @@
       }
       try {
         await clipboard.writeText(pendingOneTimeGeneratedSecret);
-        showBanner(
-          els.statusBanner,
-          "Muse 등록용 공개키 문구를 클립보드에 복사했습니다(비밀키가 아닌 공개키만 포함). Discord에 붙여넣으면 Muse가 VM에 등록합니다.",
-          ""
-        );
+        const copiedMsg =
+          "Muse 등록용 공개키 문구를 클립보드에 복사했습니다(비밀키가 아닌 공개키만 포함). Discord에 붙여넣으면 Muse가 VM에 등록합니다.";
+        showBanner(els.statusBanner, copiedMsg, "");
+        showCommandFeedback(copiedMsg, "");
         return true;
       } catch (_) {
         showBanner(els.statusBanner, "클립보드 복사에 실패했습니다. 브라우저 권한을 확인하세요.", "error");
@@ -2567,6 +2607,7 @@
       setAuthExpanded(false);
       setActiveTab(activeTab);
       syncAuthControls();
+      syncControlModeUi();
     }
 
     async function loadDashboard() {
@@ -3174,8 +3215,36 @@
       });
     }
 
+    if (els.chatQuickKeygenBtn) {
+      els.chatQuickKeygenBtn.addEventListener("click", function () {
+        generateAndEnableControlKey();
+      });
+    }
+
+    if (els.chatQuickCopyPubkeyBtn) {
+      els.chatQuickCopyPubkeyBtn.addEventListener("click", function () {
+        copyOneTimeGeneratedSecret();
+      });
+    }
+
+    if (els.chatOpenControlBtn) {
+      els.chatOpenControlBtn.addEventListener("click", function () {
+        setAuthExpanded(true);
+        if (els.controlAuthDetails) {
+          els.controlAuthDetails.open = true;
+          if (typeof els.controlAuthDetails.scrollIntoView === "function") {
+            els.controlAuthDetails.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        }
+        if (els.generateControlKeyBtn && els.generateControlKeyBtn.focus) {
+          els.generateControlKeyBtn.focus();
+        }
+      });
+    }
+
     function setNewRoomPanelOpen(open) {
       setVisible(els.newRoomPanel, open);
+      setVisible(els.meetingComposer, !open);
       if (els.newRoomToggleBtn && els.newRoomToggleBtn.setAttribute) {
         els.newRoomToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
       }
