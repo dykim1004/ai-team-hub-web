@@ -47,7 +47,6 @@ class FakeElement {
     this.tagName = tag.toUpperCase();
     this.id = id;
     this._doc = docRef;
-    this.className = "";
     this.classList = new FakeClassList();
     this.attributes = new Map();
     this.hidden = false;
@@ -59,6 +58,12 @@ class FakeElement {
     this.dataset = {};
     this.children = [];
     this.listeners = new Map();
+  }
+  get className() {
+    return Array.from(this.classList._set).join(" ");
+  }
+  set className(val) {
+    this.classList._set = new Set(String(val || "").split(/\s+/).filter(Boolean));
   }
   get firstChild() {
     return this.children[0] || null;
@@ -2532,4 +2537,149 @@ test("P2 regressions (PR #8): pagehide aborts in-flight auto-poll without resche
     await app.loadDashboard();
     assert.match(dom.byId.get("composer-room-label").textContent, /주제방: 기존방/);
   }
+});
+
+test("KakaoTalk / AI Messenger chatroom UI: owner vs agent bubbles, long message 더보기 toggle, ⋯ drawer, target select, Enter/Shift+Enter/IME guard, and auto room name from first message", async () => {
+  const dom = createStudioDom();
+  const chatMoreBtn = new FakeElement("button", "chat-more-btn");
+  const chatMoreDrawer = new FakeElement("div", "chat-more-drawer");
+  chatMoreDrawer.hidden = true;
+  chatMoreDrawer.classList.add("hidden");
+  const chatDrawerControlBtn = new FakeElement("button", "chat-drawer-control-btn");
+  const targetSelect = new FakeElement("select", "composer-target-select");
+  for (const val of ["all", "muse", "dot", "pickle"]) {
+    const opt = new FakeElement("option");
+    opt.value = val;
+    targetSelect.appendChild(opt);
+  }
+  targetSelect.value = "all";
+  for (const node of [chatMoreBtn, chatMoreDrawer, chatDrawerControlBtn, targetSelect]) {
+    dom.byId.set(node.id, node);
+  }
+
+  const longAgentText = "긴 AI 답변입니다. ".repeat(30);
+  const posted = [];
+  const baseFetch = makeStandardFetch({}).fn;
+  const fetchFn = async (url, opts = {}) => {
+    if (url === "https://api.github.com/user") {
+      return okResponse({ id: 55501, login: "dykim1004" });
+    }
+    if (url.endsWith("/issues/27/comments") && opts.method === "POST") {
+      const body = JSON.parse(opts.body).body;
+      posted.push(body);
+      return okResponse({ id: 950 + posted.length, body });
+    }
+    if (url.includes("/issues/27/comments")) {
+      return okResponse([]);
+    }
+    if (url.includes("contents/docs/ops/dotroom-feed.json")) {
+      const snap = {
+        schema_version: 1,
+        updated_at: "2026-12-14T23:00:00+09:00",
+        rooms_total: 1,
+        rooms_truncated: false,
+        rooms: [
+          {
+            id: "kakaoroom1234567",
+            name: "제품 기획 회의",
+            mode: "meeting",
+            meeting: { room: "kakaoroom1234567", mode: "user_led", status: "running", generation: 1, used_calls: 0, max_calls: 9 },
+            messages: [
+              { id: 1, from: "owner", body: "안건 정리해줘", time: "2026-12-14T13:50:00Z", turn: 1 },
+              { id: 2, from: "dot", body: longAgentText, time: "2026-12-14T13:51:00Z", turn: 2 },
+            ],
+          },
+        ],
+      };
+      return okResponse({ content: Buffer.from(JSON.stringify(snap), "utf8").toString("base64") });
+    }
+    return baseFetch(url, opts);
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+    win: { location: { search: "?tab=chat" }, addEventListener() {} },
+  });
+
+  dom.byId.get("token-input").value = "tok-kt";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 30));
+  dom.byId.get("control-pr-input").value = "27";
+  dom.byId.get("control-key-id-input").value = "k1";
+  assert.equal(await app.generateAndEnableControlKey(), true);
+
+  // Select room pill -> renders owner & agent bubbles + clamped long message with 더보기 toggle
+  const roomPill = dom.byId.get("chat-room-pills").children.find((b) => b.dataset && b.dataset.roomKey);
+  assert.ok(roomPill);
+  roomPill.dispatch("click");
+
+  const msgs = dom.byId.get("chat-messages").children;
+  const ownerRow = msgs.find((n) => n.classList.contains("is-owner"));
+  const agentRow = msgs.find((n) => n.classList.contains("is-agent"));
+  assert.ok(ownerRow);
+  assert.ok(agentRow);
+  assert.match(agentRow.collectText(), /DOT/);
+  assert.match(agentRow.collectText(), /기획·조사/);
+
+  // Find 더보기 button inside long agent bubble & toggle clamp
+  function findByClass(node, cls) {
+    if (node.classList && node.classList.contains(cls)) return node;
+    for (const ch of node.children || []) {
+      const hit = findByClass(ch, cls);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const moreBtn = findByClass(agentRow, "kt-more-btn");
+  const bodyEl = findByClass(agentRow, "chat-body");
+  assert.ok(moreBtn);
+  assert.equal(moreBtn.textContent, "더보기");
+  assert.equal(bodyEl.classList.contains("kt-body-clamped"), true);
+  moreBtn.dispatch("click");
+  assert.equal(bodyEl.classList.contains("kt-body-clamped"), false);
+  assert.equal(moreBtn.textContent, "접기");
+
+  // ⋯ button toggles drawer cleanly
+  assert.equal(chatMoreDrawer.hidden, true);
+  chatMoreBtn.dispatch("click");
+  assert.equal(chatMoreDrawer.hidden, false);
+  chatMoreBtn.dispatch("click");
+  assert.equal(chatMoreDrawer.hidden, true);
+
+  // Select @Muse in target dropdown; Shift+Enter and IME composing Enter must NOT send; plain Enter sends!
+  targetSelect.value = "muse";
+  targetSelect.dispatch("change");
+  dom.byId.get("composer-text").value = "모바일부터 정리하자";
+  dom.byId.get("composer-text").dispatch("keydown", { key: "Enter", shiftKey: true, preventDefault() {} });
+  dom.byId.get("composer-text").dispatch("keydown", { key: "Enter", isComposing: true, preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(posted.length, 0);
+
+  dom.byId.get("composer-text").dispatch("keydown", { key: "Enter", preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /"targets":\["muse"\]/);
+  assert.match(posted[0], /"text":"모바일부터 정리하자"/);
+
+  // New conversation with blank room name -> auto-derives room name from first message!
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  assert.equal(dom.byId.get("new-room-panel").hidden, false);
+  // Clicking room pill while new-room-panel is open closes new-room-panel and restores composer!
+  roomPill.dispatch("click");
+  assert.equal(dom.byId.get("new-room-panel").hidden, true);
+  assert.equal(dom.byId.get("meeting-composer").hidden, false);
+
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  dom.byId.get("new-room-name").value = "";
+  dom.byId.get("new-room-text").value = "첫 메시지로 자동 방 이름 만들기 테스트입니다";
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(posted.length, 2);
+  assert.match(posted[1], /"op":"create_topic_room"/);
+  assert.match(posted[1], /"name":"첫 메시지로 자동 방 이름 만들기 테스트입니"/);
 });

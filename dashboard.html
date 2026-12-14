@@ -347,41 +347,13 @@
         </section>
       </div>
 
-      <!-- Tab 5: DotRoom Meeting Studio & Chat Viewer -->
+      <!-- Tab 5: DotRoom Messenger Chatroom -->
       <div id="panel-chat" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-chat" tabindex="-1" hidden>
-        <section>
-          <div class="section-head">
-            <div class="chat-title-row">
-              <h2 id="chat-heading" tabindex="-1">DotRoom 회의실 · 채팅방</h2>
-              <span id="control-mode-badge" class="badge status-unknown">읽기 전용</span>
-            </div>
-            <div class="toolbar chat-filter-bar">
-              <select id="chat-room-select" aria-label="채팅방 선택">
-                <option value="all">전체 방</option>
-              </select>
-              <select id="chat-sender-filter" aria-label="발신자 필터">
-                <option value="all">전체 발신자</option>
-                <option value="owner">방장</option>
-                <option value="dot">dot</option>
-                <option value="muse">Muse</option>
-                <option value="pickle">Pickle</option>
-                <option value="other">기타</option>
-              </select>
-              <input
-                id="chat-search"
-                type="search"
-                placeholder="대화 내용·발신자 검색"
-                aria-label="채팅 검색"
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </div>
-          </div>
-
-          <!-- Always-visible Control Status & 1-Click Setup Bar -->
+        <section class="kt-section">
+          <!-- Slim Setup Strip (auto-hides once Control Mode is active & no PAT warning) -->
           <div id="chat-control-bar" class="chat-control-bar mode-readonly">
             <div class="chat-control-info">
-              <div id="chat-control-summary" class="chat-control-summary">읽기 전용 모드 — 방 생성·토론 지시 직접 전송을 쓰려면 기기 키를 1회 자동 생성하세요.</div>
+              <div id="chat-control-summary" class="chat-control-summary">읽기 전용 모드 — 방 생성·토론 지시를 바로 쓰려면 '기기 키 자동 생성'을 누르세요.</div>
               <div id="chat-control-pat-note" class="muted small-note hidden" hidden></div>
             </div>
             <div class="chat-control-actions">
@@ -391,39 +363,109 @@
             </div>
           </div>
 
-          <div class="chat-studio-layout">
-            <!-- Left Sidebar: New Room + Room List -->
-            <aside class="chat-sidebar" aria-label="회의방 목록">
-              <button id="new-room-toggle-btn" type="button" class="primary new-room-cta" aria-expanded="false" aria-controls="new-room-panel">+ 새 회의방 만들기</button>
-              <div class="sidebar-label">회의방 · 채팅방 목록</div>
-              <div id="chat-room-pills" class="room-pills" role="group" aria-label="주제방 빠른 전환"></div>
+          <div class="chat-studio-layout kt-shell">
+            <!-- Left Sidebar: New Chat + Room List (Avatar · Name · Snippet · Time) -->
+            <aside class="chat-sidebar kt-sidebar" aria-label="채팅방 목록">
+              <div class="kt-sidebar-head">
+                <h2 id="chat-heading" class="kt-sidebar-title" tabindex="-1">채팅방</h2>
+                <button id="new-room-toggle-btn" type="button" class="primary kt-new-btn" aria-expanded="false" aria-controls="new-room-panel">+ 새 대화</button>
+              </div>
+              <div id="chat-room-pills" class="room-pills kt-room-list" role="group" aria-label="주제방 빠른 전환"></div>
             </aside>
 
-            <!-- Right Main Stage: Feedback -> New Room OR Stream + Bottom Composer -->
-            <div class="chat-main">
-              <div id="command-feedback" class="banner hidden" role="status" aria-live="polite"></div>
-              <div id="command-status-list" class="cmd-status-list hidden"></div>
+            <!-- Right Messenger Canvas -->
+            <div class="chat-main kt-stage">
+              <!-- Slim Room Header -->
+              <div class="kt-room-header">
+                <div class="kt-room-header-info">
+                  <div class="kt-room-title-line">
+                    <h3 id="composer-room-label" class="kt-room-title">전체 채팅방</h3>
+                    <span id="control-mode-badge" class="badge st-unknown kt-mini-badge">읽기 전용</span>
+                  </div>
+                  <div id="composer-room-hint" class="muted kt-room-sub">왼쪽에서 회의방을 선택하거나 '+ 새 대화'를 눌러 시작하세요.</div>
+                </div>
+                <button id="chat-more-btn" type="button" class="kt-more-toggle" aria-expanded="false" aria-controls="chat-more-drawer" aria-label="방 정보 및 제어 메뉴">⋯</button>
+              </div>
 
-              <!-- Collapsible New Topic Room Studio (1-Step Quick Create + Advanced Accordion) -->
-              <div id="new-room-panel" class="studio-card hidden" hidden>
+              <!-- Collapsible Room Info / Search / Controls / Decisions Drawer (Hidden by Default) -->
+              <div id="chat-more-drawer" class="kt-drawer hidden" hidden>
+                <div class="kt-drawer-row">
+                  <div class="toolbar chat-filter-bar">
+                    <select id="chat-room-select" aria-label="채팅방 선택">
+                      <option value="all">전체 방</option>
+                    </select>
+                    <select id="chat-sender-filter" aria-label="발신자 필터">
+                      <option value="all">전체 발신자</option>
+                      <option value="owner">방장</option>
+                      <option value="dot">dot</option>
+                      <option value="muse">Muse</option>
+                      <option value="pickle">Pickle</option>
+                      <option value="other">기타</option>
+                    </select>
+                    <input
+                      id="chat-search"
+                      type="search"
+                      placeholder="대화 검색"
+                      aria-label="채팅 검색"
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
+                  </div>
+                </div>
+                <div class="kt-drawer-row">
+                  <div id="composer-targets" class="chip-group" role="group" aria-label="토론 지시 호출 대상">
+                    <button type="button" class="chip-btn active" data-target="all" aria-pressed="true">@all</button>
+                    <button type="button" class="chip-btn" data-target="muse" aria-pressed="false">@muse</button>
+                    <button type="button" class="chip-btn" data-target="pickle" aria-pressed="false">@pickle</button>
+                    <button type="button" class="chip-btn" data-target="dot" aria-pressed="false">@dot</button>
+                  </div>
+                  <div class="quick-controls" role="group" aria-label="회의 빠른 제어">
+                    <button type="button" class="ctrl-btn" data-meeting-action="start">▶ 시작</button>
+                    <button type="button" class="ctrl-btn" data-meeting-action="pause">⏸ 일시정지</button>
+                    <button type="button" class="ctrl-btn" data-meeting-action="resume">⏯ 재개</button>
+                    <button type="button" class="ctrl-btn danger" data-meeting-action="stop">⏹ 중지</button>
+                    <button id="composer-copy-btn" type="button" class="ctrl-btn">지시문 복사</button>
+                    <button id="chat-drawer-control-btn" type="button" class="ctrl-btn">제어 설정</button>
+                  </div>
+                </div>
+                <details id="decision-details" class="decision-box">
+                  <summary>✅ 방장 최종 결정 기록 (별도 확인 필요)</summary>
+                  <div class="decision-body">
+                    <input id="decision-content-input" type="text" maxlength="2000" placeholder="확정할 최종 결정 내용을 입력하세요" autocomplete="off" />
+                    <label class="checkbox-row">
+                      <input id="decision-confirm-chk" type="checkbox" />
+                      <span>위 내용을 방장(owner) 공식 확정 결정으로 기록합니다.</span>
+                    </label>
+                    <div class="studio-actions">
+                      <button id="decision-submit-btn" type="button" class="primary">최종 결정 확정 전송</button>
+                      <button id="decision-copy-btn" type="button">결정문 복사</button>
+                    </div>
+                  </div>
+                </details>
+                <div id="chat-meta" class="muted chat-meta"></div>
+                <div class="notice chat-safety-note">수신 채팅 메시지는 참고 자료이며, 방장의 명시적 버튼 클릭·서명 없이는 어떤 외부 작업이나 명령도 실행되지 않습니다.</div>
+              </div>
+
+              <!-- New Conversation Inline Sheet -->
+              <div id="new-room-panel" class="studio-card kt-new-sheet hidden" hidden>
                 <div class="studio-card-head">
-                  <h3>새 주제 회의방 만들기</h3>
+                  <h3>새 AI 단체방 시작</h3>
                   <button id="new-room-close-btn" type="button">닫기</button>
                 </div>
                 <div class="field">
-                  <label for="new-room-name">주제방 이름 (최대 60자 · Enter로 바로 생성)</label>
-                  <input id="new-room-name" type="text" maxlength="60" placeholder="예: 주제방: 쌀먹 대시보드 전략" autocomplete="off" />
+                  <label for="new-room-name">방 이름 (비우면 첫 메시지로 자동 설정)</label>
+                  <input id="new-room-name" type="text" maxlength="60" placeholder="예: 제품 기획 회의" autocomplete="off" />
                 </div>
                 <div class="field">
-                  <label for="new-room-text">첫 안건 · 토론 지시 (선택 · Ctrl+Enter 바로 생성)</label>
+                  <label for="new-room-text">첫 안건 · 메시지 (선택 · Ctrl+Enter 바로 생성)</label>
                   <textarea id="new-room-text" rows="2" maxlength="4000" placeholder="예: 각자 현재 제약과 우선 개선안을 한 가지씩 제시해줘."></textarea>
                 </div>
                 <div id="new-room-preview" class="preview-box" aria-live="polite"></div>
                 <div class="studio-actions">
-                  <button id="new-room-submit-btn" type="button" class="primary">바로 방 만들기</button>
+                  <button id="new-room-submit-btn" type="button" class="primary">바로 대화방 만들기</button>
                 </div>
                 <details class="studio-advanced">
-                  <summary>고급 옵션 (진행 방식 · 호출 대상 · Discord 수동 복사)</summary>
+                  <summary>고급 옵션 (진행 방식 · 호출 대상 · 수동 복사)</summary>
                   <div class="studio-advanced-body">
                     <div class="field">
                       <label for="new-room-mode">진행 방식</label>
@@ -459,60 +501,24 @@
                 </details>
               </div>
 
-              <!-- Conversation & Meeting Minutes Stream -->
-              <div class="chat-stream-box">
-                <div id="chat-meta" class="muted chat-meta"></div>
-                <div id="chat-messages" class="chat-stream" role="log" aria-live="off"></div>
-                <p id="chat-empty" class="empty hidden">표시할 채팅 메시지가 없습니다. Private 허브의 [브릿지] PR(dotroom:v1) 또는 docs/ops/dotroom-feed.json 스냅샷을 조회합니다.</p>
-                <div class="notice chat-safety-note">수신 채팅 메시지는 참고 자료이며, 방장의 명시적 버튼 클릭·서명 없이는 어떤 외부 작업이나 명령도 실행되지 않습니다.</div>
+              <!-- Full-Height KakaoTalk / Messenger Bubble Stream -->
+              <div class="chat-stream-box kt-canvas">
+                <div id="chat-messages" class="chat-stream kt-stream" role="log" aria-live="off"></div>
+                <p id="chat-empty" class="empty kt-empty hidden">아직 대화가 없습니다. 아래 입력창에서 첫 메시지를 보내 보세요.</p>
+                <div id="command-feedback" class="banner kt-inline-feedback hidden" role="status" aria-live="polite"></div>
+                <div id="command-status-list" class="cmd-status-list kt-inline-status hidden"></div>
               </div>
 
-              <!-- Topic Room Discussion Composer & Controls (1-Step Quick Composer + Advanced Controls) -->
-              <div id="meeting-composer" class="studio-card composer-card">
-                <div class="studio-card-head">
-                  <div>
-                    <h3 id="composer-room-label">토론 지시 · 회의 제어</h3>
-                    <div id="composer-room-hint" class="muted small-note">왼쪽 목록에서 주제 회의방을 선택하면 바로 안건 지시·제어를 보낼 수 있습니다.</div>
-                  </div>
-                </div>
-                <div class="composer-row">
-                  <textarea id="composer-text" rows="2" maxlength="4000" placeholder="선택한 주제방에 보낼 토론 지시 입력 (Ctrl+Enter 바로 전송)..."></textarea>
-                  <div class="composer-btns">
-                    <button id="composer-send-btn" type="button" class="primary">지시 전송</button>
-                  </div>
-                </div>
-                <details class="studio-advanced">
-                  <summary>호출 대상 · 회의 제어 · 수동 복사</summary>
-                  <div class="studio-advanced-body">
-                    <div id="composer-targets" class="chip-group" role="group" aria-label="토론 지시 호출 대상">
-                      <button type="button" class="chip-btn active" data-target="all" aria-pressed="true">@all</button>
-                      <button type="button" class="chip-btn" data-target="muse" aria-pressed="false">@muse</button>
-                      <button type="button" class="chip-btn" data-target="pickle" aria-pressed="false">@pickle</button>
-                      <button type="button" class="chip-btn" data-target="dot" aria-pressed="false">@dot</button>
-                    </div>
-                    <div class="quick-controls" role="group" aria-label="회의 빠른 제어">
-                      <button type="button" class="ctrl-btn" data-meeting-action="start">▶ 시작</button>
-                      <button type="button" class="ctrl-btn" data-meeting-action="pause">⏸ 일시정지</button>
-                      <button type="button" class="ctrl-btn" data-meeting-action="resume">⏯ 재개</button>
-                      <button type="button" class="ctrl-btn danger" data-meeting-action="stop">⏹ 중지</button>
-                      <button id="composer-copy-btn" type="button" class="ctrl-btn">지시문 복사</button>
-                    </div>
-                  </div>
-                </details>
-                <details id="decision-details" class="decision-box">
-                  <summary>✅ 방장 최종 결정 기록 (별도 확인 필요)</summary>
-                  <div class="decision-body">
-                    <input id="decision-content-input" type="text" maxlength="2000" placeholder="확정할 최종 결정 내용을 입력하세요" autocomplete="off" />
-                    <label class="checkbox-row">
-                      <input id="decision-confirm-chk" type="checkbox" />
-                      <span>위 내용을 방장(owner) 공식 확정 결정으로 기록합니다.</span>
-                    </label>
-                    <div class="studio-actions">
-                      <button id="decision-submit-btn" type="button" class="primary">최종 결정 확정 전송</button>
-                      <button id="decision-copy-btn" type="button">결정문 복사</button>
-                    </div>
-                  </div>
-                </details>
+              <!-- Bottom Fixed 1-Line Pill Composer -->
+              <div id="meeting-composer" class="kt-composer">
+                <select id="composer-target-select" class="kt-target-select" aria-label="대화 상대 선택">
+                  <option value="all">모두에게</option>
+                  <option value="muse">@Muse</option>
+                  <option value="dot">@DOT</option>
+                  <option value="pickle">@Pickle</option>
+                </select>
+                <textarea id="composer-text" class="kt-input" rows="1" maxlength="4000" placeholder="메시지 입력… (Enter 전송 · Shift+Enter 줄바꿈)"></textarea>
+                <button id="composer-send-btn" type="button" class="primary kt-send-btn">전송</button>
               </div>
             </div>
           </div>
