@@ -78,6 +78,37 @@
           <li><strong>Repository permissions</strong>에서 <code>Contents: Read-only</code>, <code>Pull requests: Read-only</code>만 부여하고(나머지 전부 No access) 발급</li>
         </ol>
       </details>
+
+      <details id="control-auth-details" class="control-details">
+        <summary>회의방 생성·토론 지시 직접 전송 설정 (선택 · 메모리 전용)</summary>
+        <p class="muted control-warning">
+          <strong>보안 경계 안내:</strong> 이 공개 페이지의 스크립트가 입력된 방장 제어 키로 브라우저에서 <code>HMAC-SHA256</code> 서명을 수행합니다.
+          제어 모드를 켜면 쓰기 PAT와 제어 키 모두 <strong>메모리 전용(비추출 CryptoKey)</strong>으로만 유지되며, <code>sessionStorage</code> 저장은 자동 차단·삭제됩니다.
+          전용 제어 PR 댓글 전송에는 Fine-grained PAT의 최소 쓰기 권한(<code>Pull requests: Read &amp; Write</code> 또는 <code>Issues: Read &amp; Write</code>, 실환경 별도 검증 필요)이 필요하며 사용 후 반드시 <strong>연결 해제 / 토큰 삭제</strong>를 누르세요.
+        </p>
+        <div class="auth-grid control-grid">
+          <div class="field">
+            <label for="control-pr-input">전용 제어 PR 번호 (PR #1·#13 금지)</label>
+            <input id="control-pr-input" type="number" min="2" step="1" placeholder="예: 26" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="control-key-id-input">제어 키 ID</label>
+            <input id="control-key-id-input" type="text" value="k1" maxlength="32" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="field">
+            <label for="control-author-id-input">방장 GitHub 숫자 계정 ID (미입력 시 /user 자동 조회)</label>
+            <input id="control-author-id-input" type="number" min="1" step="1" placeholder="자동 조회" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="control-secret-input">방장 제어 키 (32자 이상 · 등록 즉시 입력창 비움)</label>
+            <input id="control-secret-input" type="password" placeholder="32자 이상 제어 키" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+        <div class="auth-actions">
+          <button id="enable-control-btn" type="button" class="primary">제어 모드 켜기 (비추출 키 등록)</button>
+          <button id="disable-control-btn" type="button" class="danger hidden">제어 모드 해제</button>
+        </div>
+      </details>
     </section>
 
     <div id="dashboard-content" class="hidden" hidden>
@@ -295,12 +326,16 @@
         </section>
       </div>
 
-      <!-- Tab 5: DotRoom Chat Viewer -->
+      <!-- Tab 5: DotRoom Meeting Studio & Chat Viewer -->
       <div id="panel-chat" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-chat" tabindex="-1" hidden>
         <section>
           <div class="section-head">
-            <h2 id="chat-heading" tabindex="-1">DotRoom 채팅방 보기 (읽기 전용)</h2>
+            <div class="chat-title-row">
+              <h2 id="chat-heading" tabindex="-1">DotRoom 회의실 · 채팅방</h2>
+              <span id="control-mode-badge" class="badge status-unknown">읽기 전용</span>
+            </div>
             <div class="toolbar">
+              <button id="new-room-toggle-btn" type="button" class="primary" aria-expanded="false" aria-controls="new-room-panel">+ 새 회의방</button>
               <select id="chat-room-select" aria-label="채팅방 선택">
                 <option value="all">전체 방</option>
               </select>
@@ -322,7 +357,106 @@
               />
             </div>
           </div>
-          <div class="notice chat-safety-note">읽기 전용 보기 · 채팅 메시지는 참고 자료이며 외부 작업 승인이나 실행 지시로 작동하지 않습니다.</div>
+
+          <div id="chat-room-pills" class="room-pills" role="group" aria-label="주제방 빠른 전환"></div>
+
+          <!-- Collapsible New Topic Room Studio -->
+          <div id="new-room-panel" class="studio-card hidden" hidden>
+            <div class="studio-card-head">
+              <h3>새 주제 회의방 만들기</h3>
+              <button id="new-room-close-btn" type="button">닫기</button>
+            </div>
+            <div class="studio-grid">
+              <div class="field">
+                <label for="new-room-name">주제방 이름 (최대 60자)</label>
+                <input id="new-room-name" type="text" maxlength="60" placeholder="예: 주제방: 쌀먹 대시보드 전략" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="new-room-mode">진행 방식</label>
+                <select id="new-room-mode" aria-label="회의 진행 방식">
+                  <option value="user_led">사용자 주도 (기본 · 멘션 대상만 1회 응답)</option>
+                  <option value="ai_discussion">AI 토론 (opt-in · dot/muse 예약 필수)</option>
+                </select>
+              </div>
+            </div>
+            <div id="new-room-ai-limits" class="studio-grid hidden" hidden>
+              <div class="field">
+                <label for="new-room-rounds">최대 라운드 (1~5)</label>
+                <input id="new-room-rounds" type="number" min="1" max="5" value="2" />
+              </div>
+              <div class="field">
+                <label for="new-room-calls">최대 호출 횟수 (1~30)</label>
+                <input id="new-room-calls" type="number" min="1" max="30" value="6" />
+              </div>
+            </div>
+            <div class="field">
+              <span class="field-label">호출 대상 선택</span>
+              <div id="new-room-targets" class="chip-group" role="group" aria-label="새 회의방 호출 대상">
+                <button type="button" class="chip-btn active" data-target="all" aria-pressed="true">@all</button>
+                <button type="button" class="chip-btn" data-target="muse" aria-pressed="false">@muse</button>
+                <button type="button" class="chip-btn" data-target="pickle" aria-pressed="false">@pickle</button>
+                <button type="button" class="chip-btn" data-target="dot" aria-pressed="false">@dot</button>
+              </div>
+              <div id="new-room-mode-note" class="muted small-note">기본값은 사용자 주도 모드입니다. AI 토론에서는 외부 비동기 브릿지인 Pickle이 자동 제외됩니다.</div>
+            </div>
+            <div class="field">
+              <label for="new-room-text">첫 안건 · 토론 지시 (선택)</label>
+              <textarea id="new-room-text" rows="3" maxlength="4000" placeholder="예: 각자 현재 제약과 우선 개선안을 한 가지씩 제시해줘."></textarea>
+            </div>
+            <div id="new-room-preview" class="preview-box" aria-live="polite"></div>
+            <div class="studio-actions">
+              <button id="new-room-submit-btn" type="button" class="primary">방 생성 &amp; 지시 전송</button>
+              <button id="new-room-copy-btn" type="button">Discord 지시문 복사</button>
+            </div>
+          </div>
+
+          <!-- Topic Room Discussion Composer & Controls -->
+          <div id="meeting-composer" class="studio-card composer-card">
+            <div class="studio-card-head">
+              <div>
+                <h3 id="composer-room-label">토론 지시 · 회의 제어</h3>
+                <div id="composer-room-hint" class="muted small-note">주제 회의방을 선택하면 바로 안건 지시·제어를 보낼 수 있습니다.</div>
+              </div>
+              <div class="quick-controls" role="group" aria-label="회의 빠른 제어">
+                <button type="button" class="ctrl-btn" data-meeting-action="start">▶ 시작</button>
+                <button type="button" class="ctrl-btn" data-meeting-action="pause">⏸ 일시정지</button>
+                <button type="button" class="ctrl-btn" data-meeting-action="resume">⏯ 재개</button>
+                <button type="button" class="ctrl-btn danger" data-meeting-action="stop">⏹ 중지</button>
+              </div>
+            </div>
+            <div id="composer-targets" class="chip-group" role="group" aria-label="토론 지시 호출 대상">
+              <button type="button" class="chip-btn active" data-target="all" aria-pressed="true">@all</button>
+              <button type="button" class="chip-btn" data-target="muse" aria-pressed="false">@muse</button>
+              <button type="button" class="chip-btn" data-target="pickle" aria-pressed="false">@pickle</button>
+              <button type="button" class="chip-btn" data-target="dot" aria-pressed="false">@dot</button>
+            </div>
+            <div class="composer-row">
+              <textarea id="composer-text" rows="2" maxlength="4000" placeholder="선택한 주제방에 보낼 토론 지시나 질문을 입력하세요..."></textarea>
+              <div class="composer-btns">
+                <button id="composer-send-btn" type="button" class="primary">지시 전송</button>
+                <button id="composer-copy-btn" type="button">지시문 복사</button>
+              </div>
+            </div>
+            <details id="decision-details" class="decision-box">
+              <summary>✅ 방장 최종 결정 기록 (별도 확인 필요)</summary>
+              <div class="decision-body">
+                <input id="decision-content-input" type="text" maxlength="2000" placeholder="확정할 최종 결정 내용을 입력하세요" autocomplete="off" />
+                <label class="checkbox-row">
+                  <input id="decision-confirm-chk" type="checkbox" />
+                  <span>위 내용을 방장(owner) 공식 확정 결정으로 기록합니다.</span>
+                </label>
+                <div class="studio-actions">
+                  <button id="decision-submit-btn" type="button" class="primary">최종 결정 확정 전송</button>
+                  <button id="decision-copy-btn" type="button">결정문 복사</button>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div id="command-feedback" class="banner hidden" role="status" aria-live="polite"></div>
+          <div id="command-status-list" class="cmd-status-list hidden"></div>
+
+          <div class="notice chat-safety-note">수신 채팅 메시지는 참고 자료이며, 방장의 명시적 버튼 클릭·서명 없이는 어떤 외부 작업이나 명령도 실행되지 않습니다.</div>
           <div id="chat-meta" class="muted chat-meta"></div>
           <div id="chat-messages" class="chat-stream" role="log" aria-live="off"></div>
           <p id="chat-empty" class="empty hidden">표시할 채팅 메시지가 없습니다. Private 허브의 [브릿지] PR(dotroom:v1) 또는 docs/ops/dotroom-feed.json 스냅샷을 조회합니다.</p>

@@ -1159,3 +1159,539 @@ test("Meeting room display: renders signed bridge comments, meeting status/minut
   assert.match(domTrunc.byId.get("chat-meta").textContent, /스냅샷 방 상한 초과\(전체 21개 중 일부 조회\)/);
   assert.match(domTrunc.byId.get("chat-room-select").children[0].textContent, /전체 방 \(20 \/ 전체 21\)/);
 });
+
+function createStudioDom() {
+  const doc = createFakeDom();
+  const studioIds = [
+    ["control-mode-badge", "span"],
+    ["control-auth-details", "details"],
+    ["control-pr-input", "input"],
+    ["control-key-id-input", "input"],
+    ["control-author-id-input", "input"],
+    ["control-secret-input", "input"],
+    ["enable-control-btn", "button"],
+    ["disable-control-btn", "button"],
+    ["new-room-toggle-btn", "button"],
+    ["chat-room-pills", "div"],
+    ["new-room-panel", "div"],
+    ["new-room-close-btn", "button"],
+    ["new-room-name", "input"],
+    ["new-room-mode", "select"],
+    ["new-room-ai-limits", "div"],
+    ["new-room-rounds", "input"],
+    ["new-room-calls", "input"],
+    ["new-room-targets", "div"],
+    ["new-room-mode-note", "div"],
+    ["new-room-text", "textarea"],
+    ["new-room-preview", "div"],
+    ["new-room-submit-btn", "button"],
+    ["new-room-copy-btn", "button"],
+    ["meeting-composer", "div"],
+    ["composer-room-label", "h3"],
+    ["composer-room-hint", "div"],
+    ["composer-targets", "div"],
+    ["composer-text", "textarea"],
+    ["composer-send-btn", "button"],
+    ["composer-copy-btn", "button"],
+    ["decision-details", "details"],
+    ["decision-content-input", "input"],
+    ["decision-confirm-chk", "input"],
+    ["decision-submit-btn", "button"],
+    ["decision-copy-btn", "button"],
+    ["command-feedback", "div"],
+    ["command-status-list", "div"],
+  ];
+  for (const [id, tag] of studioIds) {
+    doc.byId.set(id, new FakeElement(tag, id, doc));
+  }
+
+  const newRoomTargetsEl = doc.byId.get("new-room-targets");
+  const newRoomBtns = ["all", "muse", "pickle", "dot"].map((t) => {
+    const b = new FakeElement("button", `nrt-${t}`, doc);
+    b.dataset.target = t;
+    return b;
+  });
+  newRoomTargetsEl.querySelectorAll = (sel) => (sel === "[data-target]" ? newRoomBtns : []);
+
+  const composerTargetsEl = doc.byId.get("composer-targets");
+  const composerBtns = ["all", "muse", "pickle", "dot"].map((t) => {
+    const b = new FakeElement("button", `ct-${t}`, doc);
+    b.dataset.target = t;
+    return b;
+  });
+  composerTargetsEl.querySelectorAll = (sel) => (sel === "[data-target]" ? composerBtns : []);
+
+  const meetingComposerEl = doc.byId.get("meeting-composer");
+  const actionBtns = ["start", "pause", "resume", "stop"].map((act) => {
+    const b = new FakeElement("button", `ma-${act}`, doc);
+    b.dataset.meetingAction = act;
+    return b;
+  });
+  meetingComposerEl.querySelectorAll = (sel) => (sel === "[data-meeting-action]" ? actionBtns : []);
+
+  doc.byId.get("control-key-id-input").value = "k1";
+  doc.byId.get("new-room-mode").value = "user_led";
+  doc.byId.get("new-room-rounds").value = "2";
+  doc.byId.get("new-room-calls").value = "6";
+  for (const hid of [
+    "disable-control-btn",
+    "new-room-panel",
+    "new-room-ai-limits",
+    "command-feedback",
+    "command-status-list",
+  ]) {
+    const n = doc.byId.get(hid);
+    n.classList.add("hidden");
+    n.hidden = true;
+  }
+  doc._newRoomBtns = newRoomBtns;
+  doc._composerBtns = composerBtns;
+  doc._actionBtns = actionBtns;
+  return doc;
+}
+
+test("Control Mode security & UX: non-extractable CryptoKey, sessionStorage purge, HMAC parity, honest 접수/실행/뷰어실패 states", async () => {
+  const { createHmac } = await import("node:crypto");
+  const dom = createStudioDom();
+  const storage = createFakeStorage();
+  const postedComments = [];
+  let controlAckComments = [];
+
+  const meetingSnap = {
+    schema_version: 1,
+    updated_at: "2026-12-14T08:00:00Z",
+    rooms: [
+      {
+        id: "direct-room-1234",
+        name: "dot 직접 연결",
+        mode: "direct",
+        messages: [{ id: 1, from: "owner", body: "직접 방 대화", time: "2026-12-14T07:00:00Z" }],
+      },
+      {
+        id: "w0A0VxKHVtqT4_e0",
+        name: "주제방: 공통 회의실",
+        mode: "meeting",
+        meeting: { mode: "user_led", status: "running", generation: 3, current_round: 1, max_rounds: 2, used_calls: 1, max_calls: 6 },
+        messages: [{ id: 2, from: "owner", body: "공통 안건", time: "2026-12-14T07:30:00Z" }],
+      },
+    ],
+  };
+
+  const baseFetch = makeStandardFetch({ chatSnapshotRaw: JSON.stringify(meetingSnap) }).fn;
+  const fetchFn = async (url, opts = {}) => {
+    if (url === "https://api.github.com/user") {
+      return okResponse({ id: 987654, login: "owner-test" });
+    }
+    if (url.endsWith("/issues/26/comments") && opts.method === "POST") {
+      const payload = JSON.parse(opts.body);
+      postedComments.push(payload.body);
+      return okResponse({ id: 500 + postedComments.length, body: payload.body });
+    }
+    if (url.includes("/issues/26/comments")) {
+      return okResponse(controlAckComments);
+    }
+    return baseFetch(url, opts);
+  };
+
+  let importExtractableArg = null;
+  const realCrypto = globalThis.crypto;
+  const spyCrypto = {
+    getRandomValues: (arr) => realCrypto.getRandomValues(arr),
+    subtle: {
+      importKey: async (fmt, keyData, alg, extractable, usages) => {
+        importExtractableArg = extractable;
+        return realCrypto.subtle.importKey(fmt, keyData, alg, extractable, usages);
+      },
+      sign: (...args) => realCrypto.subtle.sign(...args),
+      verify: (...args) => realCrypto.subtle.verify(...args),
+    },
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage,
+    AbortControllerCtor: AbortController,
+    cryptoObj: spyCrypto,
+    nowFn: () => 1797236000000,
+  });
+
+  // Connect first with rememberSession checked so sessionStorage has a token.
+  dom.byId.get("token-input").value = "tok-write-mem";
+  dom.byId.get("remember-session").checked = true;
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(storage.getItem(App.SESSION_TOKEN_KEY), "tok-write-mem");
+
+  // Reject PR #13 and PR #1
+  dom.byId.get("control-pr-input").value = "13";
+  dom.byId.get("control-secret-input").value = "S".repeat(40);
+  assert.equal(await app.enableControlMode(), false);
+  assert.match(dom.byId.get("status-banner").textContent, /PR #1·#13/);
+
+  // Enable Control Mode on PR #26
+  const secret = "owner-super-secret-control-key-0123456789";
+  dom.byId.get("control-pr-input").value = "26";
+  dom.byId.get("control-key-id-input").value = "k2";
+  dom.byId.get("control-secret-input").value = secret;
+  assert.equal(await app.enableControlMode(), true);
+
+  // Verify non-extractable key, immediate secret wipe, and sessionStorage purge + lock
+  assert.equal(importExtractableArg, false);
+  assert.equal(dom.byId.get("control-secret-input").value, "");
+  assert.equal(storage.getItem(App.SESSION_TOKEN_KEY), null);
+  assert.equal(dom.byId.get("remember-session").checked, false);
+  assert.equal(dom.byId.get("remember-session").disabled, true);
+  assert.equal(app.getControlState().authorId, 987654);
+  assert.match(dom.byId.get("control-mode-badge").textContent, /제어 모드 · PR #26/);
+
+  // Open + 새 회의방, switch to ai_discussion -> pickle disabled & preview shows caps
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  assert.equal(dom.byId.get("new-room-panel").hidden, false);
+  dom.byId.get("new-room-name").value = "주제방: 대시보드 UX";
+  dom.byId.get("new-room-mode").value = "ai_discussion";
+  dom.byId.get("new-room-mode").dispatch("change");
+  dom.byId.get("new-room-rounds").value = "3";
+  dom.byId.get("new-room-calls").value = "8";
+  dom.byId.get("new-room-text").value = "우선 개선안을 정리해줘";
+  dom.byId.get("new-room-text").dispatch("input");
+
+  const pickleChip = dom._newRoomBtns.find((b) => b.dataset.target === "pickle");
+  assert.equal(pickleChip.disabled, true);
+  assert.match(dom.byId.get("new-room-preview").textContent, /주제방: 대시보드 UX/);
+  assert.match(dom.byId.get("new-room-preview").textContent, /최대 3라운드 · 호출 8회/);
+
+  // Submit new room -> verify Node HMAC-SHA256 byte-for-byte parity & honest 접수됨 status
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(postedComments.length, 1);
+  const envMatch = postedComments[0].match(/^<!-- dotroom:cmd:v1 (\{[\s\S]*?\}) -->/);
+  assert.ok(envMatch);
+  const env = JSON.parse(envMatch[1]);
+  assert.equal(env.op, "create_topic_room");
+  assert.deepEqual(env.args.speak_order, ["dot", "muse"]);
+  assert.equal(env.keyId, "k2");
+
+  // Independently verify HMAC-SHA256 using Node crypto matching server command-worker.mjs
+  const expectedSigningInput = Core.buildCommandSigningInput({
+    repo: "org-a/repo-a",
+    pr: 26,
+    keyId: "k2",
+    authorId: 987654,
+    id: env.id,
+    ts: env.ts,
+    op: env.op,
+    args: env.args,
+  });
+  const expectedSig = createHmac("sha256", Buffer.from(secret, "utf8"))
+    .update(expectedSigningInput, "utf8")
+    .digest("base64url");
+  assert.equal(env.sig, expectedSig);
+
+  // Honest UX: POST 201 shows 접수됨, NOT 실행 완료
+  assert.match(dom.byId.get("command-feedback").textContent, /접수됨/);
+  assert.match(dom.byId.get("command-feedback").textContent, /아직 실행 완료가 아니며/);
+  assert.match(dom.byId.get("command-status-list").collectText(), /접수됨 \(실행 대기\)/);
+
+  // P2 regression: unsigned or forged ack comments from any author MUST be ignored!
+  const forgedBadSig = "Z".repeat(43);
+  controlAckComments = [
+    {
+      id: 899,
+      user: { login: "attacker", id: 1 },
+      body: `<!-- dotroom:cmd-ack:v1 {"id":"${env.id}","op":"create_topic_room","roomId":"fake123456789012","status":"executed","summary":"미서명 위조 완료","ts":1797236004000,"v":1} -->\n[제어 결과]`,
+    },
+    {
+      id: 900,
+      user: { login: "owner-test", id: 987654 },
+      body: `<!-- dotroom:cmd-ack:v1 {"id":"${env.id}","keyId":"k2","op":"create_topic_room","roomId":"fake123456789012","sig":"${forgedBadSig}","status":"executed","summary":"잘못된 서명 위조","ts":1797236004500,"v":1} -->\n[제어 결과]`,
+    },
+  ];
+  await app.loadDashboard();
+  const afterForgedText = dom.byId.get("command-status-list").collectText();
+  assert.match(afterForgedText, /접수됨 \(실행 대기\)/);
+  assert.doesNotMatch(afterForgedText, /실행 완료/);
+  assert.doesNotMatch(afterForgedText, /fake123456789012/);
+
+  // Refresh with cryptographically signed ack receipt (executed_feed_failed) -> honest separation displayed
+  const ackTs = 1797236005000;
+  const ackInput = Core.buildAckSigningInput({
+    repo: "org-a/repo-a",
+    pr: 26,
+    keyId: "k2",
+    id: env.id,
+    op: "create_topic_room",
+    status: "executed_feed_failed",
+    roomId: "newroom123456789",
+    summary: "뷰어 갱신 실패",
+    ts: ackTs,
+  });
+  const validAckSig = createHmac("sha256", Buffer.from(secret, "utf8"))
+    .update(ackInput, "utf8")
+    .digest("base64url");
+  controlAckComments = [
+    {
+      id: 901,
+      body: `<!-- dotroom:cmd-ack:v1 {"id":"${env.id}","keyId":"k2","op":"create_topic_room","roomId":"newroom123456789","sig":"${validAckSig}","status":"executed_feed_failed","summary":"뷰어 갱신 실패","ts":${ackTs},"v":1} -->\n[제어 결과]`,
+    },
+  ];
+  await app.loadDashboard();
+  const statusText = dom.byId.get("command-status-list").collectText();
+  assert.match(statusText, /실행 완료·뷰어 갱신 실패/);
+  assert.match(statusText, /newroom123456789/);
+});
+
+test("Meeting Studio guards: room pills, direct room protection, decision confirm, pre-send leak block, copy notice, and disconnect abort/wipe", async () => {
+  const dom = createStudioDom();
+  const storage = createFakeStorage();
+  const copied = [];
+  const posted = [];
+  let holdPostSignal = null;
+  let resolveSlowPost = null;
+
+  const meetingSnap = {
+    schema_version: 1,
+    updated_at: "2026-12-14T08:00:00Z",
+    rooms: [
+      {
+        id: "direct-room-1234",
+        name: "dot 직접 연결",
+        mode: "direct",
+        messages: [{ id: 1, from: "owner", body: "직접 방", time: "2026-12-14T07:00:00Z" }],
+      },
+      {
+        id: "w0A0VxKHVtqT4_e0",
+        name: "주제방: 공통 회의실",
+        mode: "meeting",
+        meeting: { mode: "user_led", status: "running", generation: 5, current_round: 1, max_rounds: 2, used_calls: 1, max_calls: 6 },
+        messages: [{ id: 2, from: "owner", body: "공통 안건", time: "2026-12-14T07:30:00Z" }],
+      },
+    ],
+  };
+
+  const baseFetch = makeStandardFetch({ chatSnapshotRaw: JSON.stringify(meetingSnap) }).fn;
+  let slowMode = false;
+  const fetchFn = async (url, opts = {}) => {
+    if (url.endsWith("/issues/26/comments") && opts.method === "POST") {
+      if (slowMode) {
+        holdPostSignal = opts.signal;
+        return new Promise((resolve) => {
+          resolveSlowPost = () => resolve(okResponse({ id: 777 }));
+        });
+      }
+      posted.push(JSON.parse(opts.body).body);
+      return okResponse({ id: 700 + posted.length });
+    }
+    if (url.includes("/issues/26/comments")) {
+      return okResponse([]);
+    }
+    return baseFetch(url, opts);
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage,
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+    clipboard: {
+      writeText: async (txt) => {
+        copied.push(txt);
+      },
+    },
+  });
+
+  dom.byId.get("token-input").value = "tok-studio";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Room pills rendered: 전체 방 + direct + meeting
+  const pills = dom.byId.get("chat-room-pills").children;
+  assert.equal(pills.length, 3);
+
+  // Select direct room pill -> composer send & quick controls MUST be disabled
+  pills[1].dispatch("click");
+  assert.equal(dom.byId.get("composer-send-btn").disabled, true);
+  assert.equal(dom._actionBtns[0].disabled, true);
+  assert.match(dom.byId.get("composer-room-hint").textContent, /보호 대상/);
+
+  // Copy fallback in Read-only mode -> clearly indicates 자동 실행되지 않음
+  dom.byId.get("composer-text").value = "우선순위를 정리해줘";
+  dom.byId.get("composer-copy-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(copied.length, 1);
+  assert.match(dom.byId.get("command-feedback").textContent, /복사됨 \(자동 실행되지 않음\)/);
+
+  // Enable Control Mode & select meeting room pill
+  dom.byId.get("control-pr-input").value = "26";
+  dom.byId.get("control-author-id-input").value = "55555";
+  dom.byId.get("control-secret-input").value = "K".repeat(40);
+  assert.equal(await app.enableControlMode(), true);
+  pills[2].dispatch("click");
+  assert.equal(dom.byId.get("composer-send-btn").disabled, false);
+
+  // Pre-send sensitive leak blocks POST completely (0 network calls)
+  dom.byId.get("composer-text").value = "문의는 leak@example.com 으로 주세요";
+  dom.byId.get("composer-send-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(posted.length, 0);
+  assert.match(dom.byId.get("command-feedback").textContent, /보안 차단/);
+
+  // Decision submit blocked unless confirmation checkbox is checked
+  dom.byId.get("decision-content-input").value = "최종 스키마 확정";
+  dom.byId.get("decision-confirm-chk").checked = false;
+  dom.byId.get("decision-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(posted.length, 0);
+  assert.match(dom.byId.get("command-feedback").textContent, /확인란/);
+
+  // Check confirmation -> sends meeting_add_minute with approved:true
+  dom.byId.get("decision-confirm-chk").checked = true;
+  dom.byId.get("decision-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(posted.length, 1);
+  const decEnv = JSON.parse(posted[0].match(/^<!-- dotroom:cmd:v1 (\{[\s\S]*?\}) -->/)[1]);
+  assert.equal(decEnv.op, "meeting_add_minute");
+  assert.equal(decEnv.args.kind, "decision");
+  assert.equal(decEnv.args.approved, true);
+
+  // Quick control button includes expected_generation: 5
+  const pauseBtn = dom._actionBtns.find((b) => b.dataset.meetingAction === "pause");
+  pauseBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(posted.length, 2);
+  const ctrlEnv = JSON.parse(posted[1].match(/^<!-- dotroom:cmd:v1 (\{[\s\S]*?\}) -->/)[1]);
+  assert.equal(ctrlEnv.op, "meeting_control");
+  assert.equal(ctrlEnv.args.action, "pause");
+  assert.equal(ctrlEnv.args.expected_generation, 5);
+
+  // Disconnect during in-flight POST on hidden tab -> aborts POST & wipes all studio inputs/DOM
+  slowMode = true;
+  dom.byId.get("composer-text").value = "지연 전송 테스트";
+  dom.byId.get("new-room-name").value = "숨김 탭 임시 방";
+  dom.byId.get("composer-send-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(holdPostSignal);
+
+  app.setActiveTab("overview");
+  dom.byId.get("disconnect-btn").dispatch("click");
+  assert.equal(holdPostSignal.aborted, true);
+  if (resolveSlowPost) resolveSlowPost();
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.equal(app.getControlState().enabled, false);
+  assert.equal(app.getControlState().hasCryptoKey, false);
+  assert.equal(app.getRecentCommands().length, 0);
+  assert.equal(dom.byId.get("composer-text").value, "");
+  assert.equal(dom.byId.get("new-room-name").value, "");
+  assert.equal(dom.byId.get("chat-room-pills").children.length, 0);
+  assert.equal(dom.byId.get("command-status-list").children.length, 0);
+});
+
+test("P2 regression: double-click submit locks in-flight POST without abort/duplicate ID, and uncertain failure checks remote before retry", async () => {
+  const dom = createStudioDom();
+  const storage = createFakeStorage();
+  const remoteComments = [];
+  let postCallCount = 0;
+  let firstSignal = null;
+  let releaseFirstPost = null;
+  let failPostAfterSave = false;
+  let failNextRemoteList = false;
+
+  const baseFetch = makeStandardFetch({}).fn;
+  const fetchFn = async (url, opts = {}) => {
+    if (url.endsWith("/issues/26/comments") && opts.method === "POST") {
+      postCallCount += 1;
+      const body = JSON.parse(opts.body).body;
+      if (postCallCount === 1) {
+        firstSignal = opts.signal;
+        return new Promise((resolve) => {
+          releaseFirstPost = () => {
+            remoteComments.push({ id: 1001, body });
+            resolve(okResponse({ id: 1001, body }));
+          };
+        });
+      }
+      if (failPostAfterSave) {
+        failPostAfterSave = false;
+        // GitHub saved the comment, then response dropped!
+        remoteComments.push({ id: 1002, body });
+        throw new Error("network timeout after GitHub save");
+      }
+      remoteComments.push({ id: 1000 + postCallCount, body });
+      return okResponse({ id: 1000 + postCallCount, body });
+    }
+    if (url.includes("/issues/26/comments")) {
+      if (failNextRemoteList) {
+        failNextRemoteList = false;
+        throw new Error("temporary network blip during check");
+      }
+      return okResponse(remoteComments.slice());
+    }
+    return baseFetch(url, opts);
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage,
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+  });
+
+  dom.byId.get("token-input").value = "tok-dedupe";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+
+  dom.byId.get("control-pr-input").value = "26";
+  dom.byId.get("control-author-id-input").value = "55501";
+  dom.byId.get("control-secret-input").value = "D".repeat(40);
+  assert.equal(await app.enableControlMode(), true);
+
+  // 1) Rapid double-click while first POST is in-flight: NEVER abort, NEVER mint a 2nd POST!
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  dom.byId.get("new-room-name").value = "주제방: 중복방지 테스트";
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(postCallCount, 1);
+  assert.equal(dom.byId.get("new-room-submit-btn").disabled, true);
+  assert.match(dom.byId.get("command-status-list").collectText(), /전송 중/);
+
+  // Second and third clicks during in-flight POST must be blocked without aborting #1
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(firstSignal.aborted, false);
+  assert.equal(postCallCount, 1);
+
+  releaseFirstPost();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(postCallCount, 1);
+  assert.equal(dom.byId.get("new-room-submit-btn").disabled, false);
+  assert.match(dom.byId.get("command-status-list").collectText(), /접수됨 \(실행 대기\)/);
+
+  // 2) Uncertain POST failure after GitHub already saved comment + immediate check fails ->
+  // retrying the same room checks remote with SAME ID and sends 0 duplicate POSTs!
+  failPostAfterSave = true;
+  failNextRemoteList = true;
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  dom.byId.get("new-room-name").value = "주제방: 불확실 응답 복구";
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(postCallCount, 2);
+  assert.match(dom.byId.get("command-status-list").collectText(), /결과 불확실/);
+  const uncertainCmdId = app.getRecentCommands()[0].id;
+
+  // Retry clicking submit with the same draft -> checks remote first, sees uncertainCmdId on GitHub, 0 extra POST!
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(postCallCount, 2);
+  const resolvedCmd = app.getRecentCommands().find((c) => c.id === uncertainCmdId);
+  assert.equal(resolvedCmd.status, "accepted");
+  assert.match(dom.byId.get("command-feedback").textContent, /이미 접수된 것을 확인해 중복 게시를 막았습니다/);
+});
