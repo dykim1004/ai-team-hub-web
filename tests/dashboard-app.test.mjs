@@ -1978,6 +1978,7 @@ test("Bounded pending-command auto-refresh: polls while accepted, verifies ack o
     .toString("base64url");
 
   let controlComments = [];
+  let createdRoomInFeed = false;
   let scheduled = [];
   let nextTimerId = 1;
   const fakeSetTimeout = (fn, ms) => {
@@ -2004,6 +2005,24 @@ test("Bounded pending-command auto-refresh: polls while accepted, verifies ack o
     }
     if (url.includes("/issues/27/comments")) {
       return okResponse(controlComments.slice());
+    }
+    if (url.includes("contents/docs/ops/dotroom-feed.json") && createdRoomInFeed) {
+      const snap = {
+        schema_version: 1,
+        updated_at: "2026-12-14T22:30:00+09:00",
+        rooms_total: 1,
+        rooms_truncated: false,
+        rooms: [
+          {
+            id: "room1234567890ab",
+            name: "주제방: 자동갱신",
+            mode: "meeting",
+            meeting: { room: "room1234567890ab", mode: "user_led", status: "running", generation: 1, used_calls: 0, max_calls: 9 },
+            messages: [],
+          },
+        ],
+      };
+      return okResponse({ content: Buffer.from(JSON.stringify(snap), "utf8").toString("base64") });
     }
     return baseFetch(url, opts);
   };
@@ -2086,6 +2105,7 @@ test("Bounded pending-command auto-refresh: polls while accepted, verifies ack o
     body: `<!-- dotroom:cmd-ack:v1 {"id":"${cmdId}","keyId":"ack-1","op":"create_topic_room","roomId":"room1234567890ab","sig":"${ackSig}","status":"executed","summary":"주제방 생성 완료","ts":${ackTs},"v":1} -->\n[제어 결과] executed`,
   });
 
+  createdRoomInFeed = true;
   dom.byId.get("control-ack-pubkey-input").value = serverAckPubSpki;
   assert.equal(await app.enableControlMode(), true);
   await new Promise((r) => setTimeout(r, 35));
@@ -2242,4 +2262,262 @@ test("One-cue UX shortcuts: ?tab=chat direct entry, pre-filled server ack pubkey
   assert.equal(posted.length, 2);
   assert.match(posted[1], /"op":"meeting_post"/);
   assert.match(posted[1], /"room":"newroom123456789"/);
+});
+
+test("P2 regressions (PR #8): pagehide aborts in-flight auto-poll without rescheduling, delayed feed retains auto-enter roomId, and manual room pick cancels auto-enter", async () => {
+  const { sign: nodeSign, generateKeyPairSync } = await import("node:crypto");
+  const serverAckKp = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const serverAckPubSpki = serverAckKp.publicKey
+    .export({ format: "der", type: "spki" })
+    .toString("base64url");
+
+  function makeAckComment(id, roomId, ts) {
+    const ackInput = Core.buildAckSigningInput({
+      repo: "org-a/repo-a",
+      pr: 27,
+      keyId: "ack-1",
+      id,
+      op: "create_topic_room",
+      status: "executed",
+      roomId,
+      summary: "주제방 생성 완료",
+      ts,
+    });
+    const ackSig = nodeSign("sha256", Buffer.from(ackInput, "utf8"), {
+      key: serverAckKp.privateKey,
+      dsaEncoding: "ieee-p1363",
+    }).toString("base64url");
+    return {
+      id: 900 + Math.floor(ts % 100),
+      body: `<!-- dotroom:cmd-ack:v1 {"id":"${id}","keyId":"ack-1","op":"create_topic_room","roomId":"${roomId}","sig":"${ackSig}","status":"executed","summary":"주제방 생성 완료","ts":${ts},"v":1} -->\n[제어 결과] executed`,
+    };
+  }
+
+  // --- Case A: pagehide during in-flight auto-poll must NOT reschedule timer after slow fetch resolves ---
+  {
+    const dom = createStudioDom();
+    dom.byId.get("control-ack-pubkey-input").value = serverAckPubSpki;
+    const winListeners = {};
+    const fakeWin = {
+      location: { search: "?tab=chat" },
+      addEventListener(name, fn) {
+        winListeners[name] = fn;
+      },
+    };
+    let scheduled = [];
+    let nextTimerId = 1;
+    let releaseSlowFetch = null;
+    let holdNextStatus = false;
+    let controlComments = [];
+    const baseFetch = makeStandardFetch({}).fn;
+    const fetchFn = async (url, opts = {}) => {
+      if (url === "https://api.github.com/user") {
+        return okResponse({ id: 55501, login: "dykim1004" });
+      }
+      if (url.endsWith("/issues/27/comments") && opts.method === "POST") {
+        const body = JSON.parse(opts.body).body;
+        controlComments.push({ id: 810, body });
+        return okResponse({ id: 810, body });
+      }
+      if (url.includes("/issues/27/comments")) {
+        return okResponse(controlComments.slice());
+      }
+      if (holdNextStatus && url.includes("contents/STATUS.md")) {
+        holdNextStatus = false;
+        await new Promise((resolve) => {
+          releaseSlowFetch = resolve;
+        });
+      }
+      return baseFetch(url, opts);
+    };
+
+    const app = App.initDashboardApp({
+      doc: dom,
+      core: Core,
+      fetchFn,
+      storage: createFakeStorage(),
+      AbortControllerCtor: AbortController,
+      cryptoObj: globalThis.crypto,
+      setTimeoutFn: (fn, ms) => {
+        const id = nextTimerId++;
+        scheduled.push({ id, fn, ms, cleared: false });
+        return id;
+      },
+      clearTimeoutFn: (id) => {
+        const item = scheduled.find((t) => t.id === id);
+        if (item) item.cleared = true;
+      },
+      pendingPollIntervalMs: 15000,
+      pendingPollMaxAttempts: 5,
+      win: fakeWin,
+    });
+
+    dom.byId.get("token-input").value = "tok-pagehide";
+    dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 30));
+    dom.byId.get("control-pr-input").value = "27";
+    dom.byId.get("control-key-id-input").value = "k1";
+    assert.equal(await app.generateAndEnableControlKey(), true);
+
+    dom.byId.get("new-room-toggle-btn").dispatch("click");
+    dom.byId.get("new-room-name").value = "주제방: 이탈테스트";
+    dom.byId.get("new-room-submit-btn").dispatch("click");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(app.isPendingAutoPollActive(), true);
+    assert.equal(scheduled.length, 1);
+
+    // Start auto-poll #1 and hold its fetch in-flight, then fire pagehide!
+    holdNextStatus = true;
+    scheduled[0].fn();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(typeof releaseSlowFetch, "function");
+
+    winListeners.pagehide();
+    releaseSlowFetch();
+    await new Promise((r) => setTimeout(r, 35));
+
+    // Must NOT have rescheduled a second timer!
+    assert.equal(app.isPendingAutoPollActive(), false);
+    assert.equal(scheduled.length, 1);
+  }
+
+  // --- Case B: Executed ack arrives BEFORE feed includes new room -> keeps polling & auto-selects when feed arrives; manual pick cancels auto-select ---
+  {
+    const dom = createStudioDom();
+    dom.byId.get("control-ack-pubkey-input").value = serverAckPubSpki;
+    let scheduled = [];
+    let nextTimerId = 1;
+    let controlComments = [];
+    let feedHasNewRoom = false;
+    let feedHasSecondRoom = false;
+    const baseFetch = makeStandardFetch({}).fn;
+    const fetchFn = async (url, opts = {}) => {
+      if (url === "https://api.github.com/user") {
+        return okResponse({ id: 55501, login: "dykim1004" });
+      }
+      if (url.endsWith("/issues/27/comments") && opts.method === "POST") {
+        const body = JSON.parse(opts.body).body;
+        controlComments.push({ id: 820 + controlComments.length, body });
+        return okResponse({ id: 820 + controlComments.length, body });
+      }
+      if (url.includes("/issues/27/comments")) {
+        return okResponse(controlComments.slice());
+      }
+      if (url.includes("contents/docs/ops/dotroom-feed.json")) {
+        const rooms = [
+          {
+            id: "existingroom1234",
+            name: "주제방: 기존방",
+            mode: "meeting",
+            meeting: { room: "existingroom1234", mode: "user_led", status: "running", generation: 1, used_calls: 0, max_calls: 9 },
+            messages: [],
+          },
+        ];
+        if (feedHasNewRoom) {
+          rooms.push({
+            id: "delayedroom12345",
+            name: "주제방: 지연반영방",
+            mode: "meeting",
+            meeting: { room: "delayedroom12345", mode: "user_led", status: "running", generation: 1, used_calls: 0, max_calls: 9 },
+            messages: [],
+          });
+        }
+        if (feedHasSecondRoom) {
+          rooms.push({
+            id: "secondroom123456",
+            name: "주제방: 수동우선방",
+            mode: "meeting",
+            meeting: { room: "secondroom123456", mode: "user_led", status: "running", generation: 1, used_calls: 0, max_calls: 9 },
+            messages: [],
+          });
+        }
+        const snap = {
+          schema_version: 1,
+          updated_at: "2026-12-14T22:35:00+09:00",
+          rooms_total: rooms.length,
+          rooms_truncated: false,
+          rooms,
+        };
+        return okResponse({ content: Buffer.from(JSON.stringify(snap), "utf8").toString("base64") });
+      }
+      return baseFetch(url, opts);
+    };
+
+    const app = App.initDashboardApp({
+      doc: dom,
+      core: Core,
+      fetchFn,
+      storage: createFakeStorage(),
+      AbortControllerCtor: AbortController,
+      cryptoObj: globalThis.crypto,
+      setTimeoutFn: (fn, ms) => {
+        const id = nextTimerId++;
+        scheduled.push({ id, fn, ms, cleared: false });
+        return id;
+      },
+      clearTimeoutFn: (id) => {
+        const item = scheduled.find((t) => t.id === id);
+        if (item) item.cleared = true;
+      },
+      pendingPollIntervalMs: 15000,
+      pendingPollMaxAttempts: 5,
+      win: { location: { search: "?tab=chat" }, addEventListener() {} },
+    });
+
+    dom.byId.get("token-input").value = "tok-delay";
+    dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 30));
+    dom.byId.get("control-pr-input").value = "27";
+    dom.byId.get("control-key-id-input").value = "k1";
+    assert.equal(await app.generateAndEnableControlKey(), true);
+
+    // Create room #1
+    dom.byId.get("new-room-toggle-btn").dispatch("click");
+    dom.byId.get("new-room-name").value = "주제방: 지연반영방";
+    dom.byId.get("new-room-submit-btn").dispatch("click");
+    await new Promise((r) => setTimeout(r, 30));
+    const cmdId1 = app.getRecentCommands()[0].id;
+
+    // Ack arrives FIRST, but feed does NOT have delayedroom12345 yet!
+    controlComments.push(makeAckComment(cmdId1, "delayedroom12345", 1797257001000));
+    scheduled[0].fn();
+    await new Promise((r) => setTimeout(r, 35));
+
+    // Command is executed, but auto-poll MUST continue waiting for feed reflection!
+    assert.equal(app.isPendingAutoPollActive(), true);
+    assert.match(dom.byId.get("command-status-list").collectText(), /새 회의방 스냅샷 반영 확인 중/);
+    assert.doesNotMatch(dom.byId.get("composer-room-label").textContent, /지연반영방/);
+
+    // Next auto-poll: feed now contains delayedroom12345 -> auto-selects room & stops polling!
+    feedHasNewRoom = true;
+    scheduled[1].fn();
+    await new Promise((r) => setTimeout(r, 35));
+    assert.match(dom.byId.get("composer-room-label").textContent, /주제방: 지연반영방/);
+    assert.equal(app.isPendingAutoPollActive(), false);
+
+    // Create room #2: ack arrives before feed, then user MANUALLY picks 기존방 -> auto-select must be cancelled and user choice preserved!
+    dom.byId.get("new-room-toggle-btn").dispatch("click");
+    dom.byId.get("new-room-name").value = "주제방: 수동우선방";
+    dom.byId.get("new-room-submit-btn").dispatch("click");
+    await new Promise((r) => setTimeout(r, 30));
+    const cmdId2 = app.getRecentCommands()[0].id;
+    controlComments.push(makeAckComment(cmdId2, "secondroom123456", 1797257002000));
+    scheduled[scheduled.length - 1].fn();
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(app.isPendingAutoPollActive(), true);
+
+    // User manually selects 기존방 via select dropdown
+    const existingOpt = dom.byId.get("chat-room-select").children.find((o) =>
+      String(o.textContent).includes("기존방")
+    );
+    assert.ok(existingOpt);
+    dom.byId.get("chat-room-select").value = existingOpt.value;
+    dom.byId.get("chat-room-select").dispatch("change");
+    assert.equal(app.isPendingAutoPollActive(), false);
+
+    // Even when feed later shows secondroom123456, user's manual selection (기존방) MUST stay intact!
+    feedHasSecondRoom = true;
+    await app.loadDashboard();
+    assert.match(dom.byId.get("composer-room-label").textContent, /주제방: 기존방/);
+  }
 });

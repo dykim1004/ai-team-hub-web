@@ -191,6 +191,8 @@
     let pendingPollAttempts = 0;
     let pendingPollExhausted = false;
     let pendingPollGeneration = 0;
+    let pendingAutoSelectRoomId = null;
+    let pageHidden = false;
     let hasSavedDeviceKey = false;
     let userManuallyDisabledControl = false;
     let deleteFailedSuppressAutoRestore = false;
@@ -898,6 +900,10 @@
       return recentCommands.some((c) => c && c.status === "accepted");
     }
 
+    function hasPendingAutoPollWork() {
+      return hasPendingAcceptedCommands() || Boolean(pendingAutoSelectRoomId);
+    }
+
     function stopPendingCommandPoll(opts) {
       pendingPollGeneration += 1;
       if (pendingPollTimer !== null && clearTimeoutFn) {
@@ -922,8 +928,15 @@
         pendingPollAttempts = 0;
         pendingPollExhausted = false;
       }
-      const pending = hasPendingAcceptedCommands();
-      if (!setTimeoutFn || !getActiveToken() || !controlState.enabled || !controlState.pr || !pending) {
+      const pending = hasPendingAutoPollWork();
+      if (
+        pageHidden ||
+        !setTimeoutFn ||
+        !getActiveToken() ||
+        !controlState.enabled ||
+        !controlState.pr ||
+        !pending
+      ) {
         stopPendingCommandPoll({ resetAttempts: !pending });
         renderCommandStatusList();
         return false;
@@ -941,11 +954,11 @@
       const myReqGen = activeRequestGeneration;
       const timer = setTimeoutFn(function () {
         pendingPollTimer = null;
-        if (myPollGen !== pendingPollGeneration || myReqGen !== activeRequestGeneration) {
+        if (pageHidden || myPollGen !== pendingPollGeneration || myReqGen !== activeRequestGeneration) {
           return;
         }
-        if (!getActiveToken() || !controlState.enabled || !controlState.pr || !hasPendingAcceptedCommands()) {
-          stopPendingCommandPoll({ resetAttempts: !hasPendingAcceptedCommands() });
+        if (!getActiveToken() || !controlState.enabled || !controlState.pr || !hasPendingAutoPollWork()) {
+          stopPendingCommandPoll({ resetAttempts: !hasPendingAutoPollWork() });
           renderCommandStatusList();
           return;
         }
@@ -968,6 +981,7 @@
     }
 
     function disableControlMode(opts) {
+      pendingAutoSelectRoomId = null;
       stopPendingCommandPoll({ resetAttempts: true });
       abortInFlightCommands();
       clearOneTimeGeneratedSecret();
@@ -1032,16 +1046,13 @@
       setVisible(els.commandStatusList, true);
       const heading = el("div", "cmd-status-title", "최근 제어 명령 상태 (접수·실행 구분 표시)");
       els.commandStatusList.appendChild(heading);
-      if (hasPendingAcceptedCommands()) {
+      if (hasPendingAutoPollWork()) {
         if (pendingPollTimer !== null) {
           const sec = Math.max(1, Math.round(pendingPollIntervalMs / 1000));
-          els.commandStatusList.appendChild(
-            el(
-              "div",
-              "muted",
-              `자동 상태 확인 중 (${sec}초 간격 · ${pendingPollAttempts}/${pendingPollMaxAttempts}회) — Muse VM 처리 완료 시 자동 반영됩니다.`
-            )
-          );
+          const waitingLabel = hasPendingAcceptedCommands()
+            ? `자동 상태 확인 중 (${sec}초 간격 · ${pendingPollAttempts}/${pendingPollMaxAttempts}회) — Muse VM 처리 완료 시 자동 반영됩니다.`
+            : `새 회의방 스냅샷 반영 확인 중 (${sec}초 간격 · ${pendingPollAttempts}/${pendingPollMaxAttempts}회) — 반영 시 자동으로 입장합니다.`;
+          els.commandStatusList.appendChild(el("div", "muted", waitingLabel));
         } else if (pendingPollExhausted) {
           els.commandStatusList.appendChild(
             el(
@@ -1051,7 +1062,12 @@
             )
           );
         }
-        if (controlState.enabled && controlState.type === "ecdsa-p256" && !controlState.ackVerifyKey) {
+        if (
+          hasPendingAcceptedCommands() &&
+          controlState.enabled &&
+          controlState.type === "ecdsa-p256" &&
+          !controlState.ackVerifyKey
+        ) {
           els.commandStatusList.appendChild(
             el(
               "div",
@@ -1092,54 +1108,62 @@
       renderCommandStatusList();
     }
 
-    function mergeControlAcks(acks) {
-      if (!Array.isArray(acks) || acks.length === 0) return;
-      let autoSelectRoomId = null;
-      for (const ack of acks) {
-        const existing = recentCommands.find((c) => c.id === ack.id);
-        const wasPending = Boolean(existing && existing.status === "accepted");
-        const defaultDetail =
-          ack.status === "executed_feed_failed"
-            ? "Muse VM 명령 실행은 완료됐으나 스냅샷 뷰어 갱신에 실패했습니다."
-            : ack.summary || "";
-        if (existing) {
-          existing.status = ack.status || existing.status;
-          existing.roomId = ack.roomId || existing.roomId;
-          existing.detail = ack.summary || defaultDetail || existing.detail;
-        } else {
-          recentCommands.push({
-            id: ack.id,
-            op: ack.op || "command",
-            summary: ack.summary || ack.op || "제어 명령",
-            status: ack.status || "executed",
-            detail: defaultDetail,
-            roomId: ack.roomId || null,
-          });
-        }
-        if (
-          wasPending &&
-          ack.op === "create_topic_room" &&
-          ack.status === "executed" &&
-          ack.roomId
-        ) {
-          autoSelectRoomId = String(ack.roomId);
-        }
-      }
-      if (recentCommands.length > MAX_RECENT_COMMANDS) {
-        recentCommands = recentCommands.slice(0, MAX_RECENT_COMMANDS);
-      }
-      renderCommandStatusList();
+    function tryAutoSelectPendingRoom() {
       if (
-        autoSelectRoomId &&
-        currentModel &&
-        currentModel.chat &&
-        Array.isArray(currentModel.chat.rooms)
+        !pendingAutoSelectRoomId ||
+        !currentModel ||
+        !currentModel.chat ||
+        !Array.isArray(currentModel.chat.rooms)
       ) {
-        const createdRoom = currentModel.chat.rooms.find((r) => r && r.id === autoSelectRoomId);
-        if (createdRoom && createdRoom.key) {
-          selectChatRoom(createdRoom.key);
-        }
+        return false;
       }
+      const createdRoom = currentModel.chat.rooms.find((r) => r && r.id === pendingAutoSelectRoomId);
+      if (createdRoom && createdRoom.key) {
+        pendingAutoSelectRoomId = null;
+        selectChatRoom(createdRoom.key, { fromAutoSelect: true });
+        return true;
+      }
+      return false;
+    }
+
+    function mergeControlAcks(acks) {
+      if (Array.isArray(acks) && acks.length > 0) {
+        for (const ack of acks) {
+          const existing = recentCommands.find((c) => c.id === ack.id);
+          const wasPending = Boolean(existing && existing.status === "accepted");
+          const defaultDetail =
+            ack.status === "executed_feed_failed"
+              ? "Muse VM 명령 실행은 완료됐으나 스냅샷 뷰어 갱신에 실패했습니다."
+              : ack.summary || "";
+          if (existing) {
+            existing.status = ack.status || existing.status;
+            existing.roomId = ack.roomId || existing.roomId;
+            existing.detail = ack.summary || defaultDetail || existing.detail;
+          } else {
+            recentCommands.push({
+              id: ack.id,
+              op: ack.op || "command",
+              summary: ack.summary || ack.op || "제어 명령",
+              status: ack.status || "executed",
+              detail: defaultDetail,
+              roomId: ack.roomId || null,
+            });
+          }
+          if (
+            wasPending &&
+            ack.op === "create_topic_room" &&
+            ack.status === "executed" &&
+            ack.roomId
+          ) {
+            pendingAutoSelectRoomId = String(ack.roomId);
+          }
+        }
+        if (recentCommands.length > MAX_RECENT_COMMANDS) {
+          recentCommands = recentCommands.slice(0, MAX_RECENT_COMMANDS);
+        }
+        renderCommandStatusList();
+      }
+      tryAutoSelectPendingRoom();
     }
 
     function getNewRoomDraft() {
@@ -1269,6 +1293,7 @@
     }
 
     function clearAllDashboardDom() {
+      pendingAutoSelectRoomId = null;
       stopPendingCommandPoll({ resetAttempts: true });
       currentModel = null;
       setVisible(els.dashboardContent, false);
@@ -2534,13 +2559,20 @@
       return `${yyyy}-${mm}-${dd} ${hh}:${mi} KST`;
     }
 
-    function selectChatRoom(roomKey) {
+    function selectChatRoom(roomKey, opts) {
+      if (!(opts && opts.fromAutoSelect)) {
+        pendingAutoSelectRoomId = null;
+      }
       chatRoomFilter = roomKey || "all";
       if (els.chatRoomSelect) {
         els.chatRoomSelect.value = chatRoomFilter;
       }
       if (currentModel) {
         renderChatPanel(currentModel);
+      }
+      if (!(opts && opts.fromAutoSelect) && !hasPendingAutoPollWork()) {
+        stopPendingCommandPoll({ resetAttempts: true });
+        renderCommandStatusList();
       }
     }
 
@@ -2796,6 +2828,9 @@
     }
 
     async function loadDashboard(opts) {
+      if (pageHidden) {
+        return;
+      }
       const isAutoPoll = Boolean(opts && opts.isAutoPoll);
       const preserveAuthExpanded = Boolean(isAutoPoll || (opts && opts.preserveAuthExpanded));
       const token = getActiveToken();
@@ -2820,7 +2855,7 @@
       activeAbortController = controller;
 
       function isStale() {
-        return reqGen !== activeRequestGeneration || Boolean(signal && signal.aborted);
+        return pageHidden || reqGen !== activeRequestGeneration || Boolean(signal && signal.aborted);
       }
 
       syncAuthControls();
@@ -3350,10 +3385,7 @@
 
     if (els.chatRoomSelect) {
       els.chatRoomSelect.addEventListener("change", function () {
-        chatRoomFilter = els.chatRoomSelect.value || "all";
-        if (currentModel) {
-          renderChatPanel(currentModel);
-        }
+        selectChatRoom(els.chatRoomSelect.value || "all");
       });
     }
 
@@ -3821,7 +3853,13 @@
 
     if (winObj && typeof winObj.addEventListener === "function") {
       winObj.addEventListener("pagehide", function () {
+        pageHidden = true;
         stopPendingCommandPoll({ resetAttempts: true });
+        abortInFlightRequests();
+        abortInFlightCommands();
+      });
+      winObj.addEventListener("pageshow", function () {
+        pageHidden = false;
       });
     }
 
