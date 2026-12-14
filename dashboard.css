@@ -673,7 +673,230 @@ code {
   word-break: break-word;
 }
 
+/* Meeting Studio & Room Creation UX */
+.chat-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.room-pills {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 0 10px;
+  margin-bottom: 8px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.room-pill {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--card-alt);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.room-pill.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.studio-card {
+  background: var(--card-alt);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+
+.studio-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.studio-card-head h3 {
+  margin: 0;
+  font-size: 0.98rem;
+}
+
+.studio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+
+.chip-btn {
+  min-height: 38px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.83rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.chip-btn.active {
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 700;
+}
+
+.chip-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.quick-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ctrl-btn {
+  min-height: 36px;
+  padding: 4px 10px;
+  font-size: 0.82rem;
+}
+
+.composer-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.composer-row textarea,
+#new-room-panel textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.composer-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.studio-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.preview-box {
+  background: var(--card);
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.83rem;
+  color: var(--muted);
+  white-space: pre-wrap;
+  margin-top: 8px;
+}
+
+.small-note {
+  font-size: 0.8rem;
+  margin-top: 4px;
+}
+
+.field-label {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.decision-box {
+  margin-top: 10px;
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+}
+
+.decision-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.control-details {
+  margin-top: 10px;
+}
+
+.control-warning {
+  font-size: 0.83rem;
+  line-height: 1.45;
+}
+
+.cmd-status-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.cmd-status-item {
+  background: var(--card-alt);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+}
+
+.cmd-status-item.cmd-ok {
+  border-left-color: var(--ok, #16a34a);
+}
+
+.cmd-status-item.cmd-warn {
+  border-left-color: var(--warn);
+}
+
+.cmd-status-item.cmd-err {
+  border-left-color: var(--block);
+}
+
 @media (max-width: 720px) {
+  .composer-row {
+    grid-template-columns: 1fr;
+  }
+
+  .composer-btns {
+    flex-direction: row;
+  }
+
+  .composer-btns button {
+    flex: 1 1 0;
+  }
   .wrap {
     padding: 10px 10px 44px;
   }

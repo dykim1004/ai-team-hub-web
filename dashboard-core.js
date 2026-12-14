@@ -63,6 +63,127 @@
     return `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/${cleanPath}`;
   }
 
+  function validateControlPrNumber(raw) {
+    const n = Number(raw);
+    if (!Number.isSafeInteger(n) || n <= 1 || n === 13) {
+      return null;
+    }
+    return n;
+  }
+
+  function buildGitHubCommentPostUrl(repoSlug, prNumber) {
+    const parsed = parseRepoSlug(repoSlug);
+    if (!parsed) {
+      throw new Error("유효하지 않은 저장소 형식입니다. 'owner/repo' 형식을 사용하세요.");
+    }
+    const pr = validateControlPrNumber(prNumber);
+    if (!pr) {
+      throw new Error("제어 PR 번호는 PR #1·#13을 제외한 2 이상 정수여야 합니다.");
+    }
+    return `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/issues/${pr}/comments`;
+  }
+
+  function buildGitHubViewerUrl() {
+    return "https://api.github.com/user";
+  }
+
+  function canonicalizeValue(val) {
+    if (val === null || typeof val !== "object") {
+      return JSON.stringify(val);
+    }
+    if (Array.isArray(val)) {
+      return "[" + val.map(canonicalizeValue).join(",") + "]";
+    }
+    const keys = Object.keys(val)
+      .filter((k) => val[k] !== undefined)
+      .sort();
+    return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalizeValue(val[k])).join(",") + "}";
+  }
+
+  function buildCommandSigningInput(params) {
+    return JSON.stringify([
+      "dotroom:cmd:v1",
+      String(params.repo || "").trim().toLowerCase(),
+      Number(params.pr),
+      String(params.keyId || ""),
+      Number(params.authorId),
+      String(params.id || ""),
+      Number(params.ts),
+      String(params.op || ""),
+      canonicalizeValue(params.args || {}),
+    ]);
+  }
+
+  function buildCommandEnvelopeComment(params) {
+    const meta = {
+      v: 1,
+      id: params.id,
+      ts: params.ts,
+      keyId: params.keyId,
+      op: params.op,
+      args: params.args || {},
+      sig: params.sig,
+    };
+    const label = String(params.summary || `[제어 명령] ${params.op}`).trim();
+    return `<!-- dotroom:cmd:v1 ${canonicalizeValue(meta)} -->\n${label}`;
+  }
+
+  const DOTROOM_CMD_ACK_RE = /^\s*<!--\s*dotroom:cmd-ack:v1\s+(\{[\s\S]*?\})\s*-->/;
+
+  function parseCommandAckComment(comment) {
+    if (!comment || typeof comment.body !== "string") {
+      return null;
+    }
+    const m = comment.body.match(DOTROOM_CMD_ACK_RE);
+    if (!m) {
+      return null;
+    }
+    let ack;
+    try {
+      ack = JSON.parse(m[1]);
+    } catch (_) {
+      return null;
+    }
+    if (!ack || typeof ack !== "object" || Array.isArray(ack) || ack.v !== 1 || !ack.id) {
+      return null;
+    }
+    return {
+      id: String(ack.id),
+      op: String(ack.op || ""),
+      status: String(ack.status || ""),
+      roomId: ack.roomId ? String(ack.roomId) : null,
+      summary: String(ack.summary || ""),
+      ts: Number.isSafeInteger(ack.ts) ? ack.ts : null,
+    };
+  }
+
+  function formatDiscordFallbackCommand(opts) {
+    const o = opts || {};
+    const targets = Array.isArray(o.targets) && o.targets.length > 0 ? o.targets.map((t) => `@${t}`).join(" ") : "";
+    if (o.op === "create_topic_room") {
+      const modeText =
+        o.mode === "ai_discussion"
+          ? `AI 토론(최대 ${o.maxRounds || 2}라운드, 호출 ${o.maxCalls || 6}회)`
+          : "사용자 주도";
+      const lines = [
+        `@agy-cloud 새 주제 회의방을 만들어 진행해줘.`,
+        `- 방 이름: ${o.name || "새 주제방"}`,
+        `- 방식: ${modeText}`,
+      ];
+      if (targets) lines.push(`- 호출 대상: ${targets}`);
+      if (o.text) lines.push(`- 첫 안건: ${o.text}`);
+      return lines.join("\n");
+    }
+    if (o.op === "meeting_control") {
+      const actMap = { start: "토론 시작", pause: "일시정지", resume: "재개", stop: "중지" };
+      return `@agy-cloud [${o.roomName || "회의실"}] 회의를 ${actMap[o.action] || o.action}해줘.`;
+    }
+    if (o.op === "meeting_add_minute") {
+      return `@agy-cloud [${o.roomName || "회의실"}] 방장 최종 결정으로 기록해줘: ${o.content || ""}`;
+    }
+    return `@agy-cloud [${o.roomName || "회의실"}] ${targets ? `${targets} ` : ""}${o.text || ""}`.trim();
+  }
+
   function safeGitHubHttpsUrl(rawUrl) {
     if (!rawUrl) {
       return null;
@@ -589,6 +710,7 @@
     return {
       mode: String(raw.mode || "user_led"),
       status: String(raw.status || "idle"),
+      generation: Number.isSafeInteger(raw.generation) ? raw.generation : null,
       currentRound: Number.isSafeInteger(raw.current_round) ? raw.current_round : 0,
       maxRounds: Number.isSafeInteger(raw.max_rounds) ? raw.max_rounds : 0,
       usedCalls: Number.isSafeInteger(raw.used_calls) ? raw.used_calls : 0,
@@ -648,6 +770,7 @@
           ? "DotRoom 미러 (직접 연결)"
           : "DotRoom 미러 스냅샷";
       rooms.push({
+        id: roomId,
         key: roomKey,
         name: roomName,
         source,
@@ -856,6 +979,14 @@
     MAX_CHAT_COMMENT_PAGES,
     parseRepoSlug,
     buildGitHubApiUrl,
+    validateControlPrNumber,
+    buildGitHubCommentPostUrl,
+    buildGitHubViewerUrl,
+    canonicalizeValue,
+    buildCommandSigningInput,
+    buildCommandEnvelopeComment,
+    parseCommandAckComment,
+    formatDiscordFallbackCommand,
     safeGitHubHttpsUrl,
     stripBackticks,
     formatShortAgentLabel,

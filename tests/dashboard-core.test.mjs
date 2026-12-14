@@ -367,3 +367,103 @@ test("DotRoom signed envelope header stripping and meeting room snapshot/minutes
   assert.equal(truncChat.snapshotRoomsTruncated, true);
   assert.equal(truncChat.truncated, true);
 });
+
+test("Signed command helpers: control PR guard, deterministic canonical signing input, ack parsing, and Discord fallback", () => {
+  assert.equal(Core.validateControlPrNumber(1), null);
+  assert.equal(Core.validateControlPrNumber(13), null);
+  assert.equal(Core.validateControlPrNumber(0), null);
+  assert.equal(Core.validateControlPrNumber(-5), null);
+  assert.equal(Core.validateControlPrNumber("abc"), null);
+  assert.equal(Core.validateControlPrNumber(26), 26);
+
+  assert.throws(() => Core.buildGitHubCommentPostUrl("org/repo", 1));
+  assert.throws(() => Core.buildGitHubCommentPostUrl("org/repo", 13));
+  assert.equal(
+    Core.buildGitHubCommentPostUrl("org/repo", 26),
+    "https://api.github.com/repos/org/repo/issues/26/comments"
+  );
+  assert.equal(Core.buildGitHubViewerUrl(), "https://api.github.com/user");
+
+  // Deterministic sorted-key canonical JSON regardless of key insertion order
+  const a = Core.canonicalizeValue({ b: 2, a: { z: 1, m: [3, 4] }, skipped: undefined });
+  const b = Core.canonicalizeValue({ a: { m: [3, 4], z: 1 }, b: 2 });
+  assert.equal(a, b);
+  assert.equal(a, '{"a":{"m":[3,4],"z":1},"b":2}');
+
+  const signingInput = Core.buildCommandSigningInput({
+    repo: "DYKIM1004/ai-team-hub",
+    pr: 26,
+    keyId: "k1",
+    authorId: 12345,
+    id: "cmd-0123456789abcdef",
+    ts: 1797236000000,
+    op: "create_topic_room",
+    args: { mode: "user_led", name: "주제방: 전략" },
+  });
+  assert.equal(
+    signingInput,
+    JSON.stringify([
+      "dotroom:cmd:v1",
+      "dykim1004/ai-team-hub",
+      26,
+      "k1",
+      12345,
+      "cmd-0123456789abcdef",
+      1797236000000,
+      "create_topic_room",
+      '{"mode":"user_led","name":"주제방: 전략"}',
+    ])
+  );
+
+  const comment = Core.buildCommandEnvelopeComment({
+    id: "cmd-0123456789abcdef",
+    ts: 1797236000000,
+    keyId: "k1",
+    op: "create_topic_room",
+    args: { name: "주제방: 전략", mode: "user_led" },
+    sig: "B".repeat(43),
+    summary: "새 회의방 생성: 주제방: 전략",
+  });
+  assert.match(comment, /^<!-- dotroom:cmd:v1 \{.*\} -->\n새 회의방 생성: 주제방: 전략$/);
+
+  const ackOk = Core.parseCommandAckComment({
+    body: '<!-- dotroom:cmd-ack:v1 {"id":"cmd-1","op":"create_topic_room","roomId":"abcd1234efgh5678","status":"executed_feed_failed","summary":"뷰어 갱신 실패","ts":1797236001000,"v":1} -->\n[제어 결과]',
+  });
+  assert.deepEqual(ackOk, {
+    id: "cmd-1",
+    op: "create_topic_room",
+    status: "executed_feed_failed",
+    roomId: "abcd1234efgh5678",
+    summary: "뷰어 갱신 실패",
+    ts: 1797236001000,
+  });
+  assert.equal(Core.parseCommandAckComment({ body: "일반 댓글" }), null);
+
+  const fbCreate = Core.formatDiscordFallbackCommand({
+    op: "create_topic_room",
+    name: "주제방: UX",
+    mode: "ai_discussion",
+    maxRounds: 3,
+    maxCalls: 8,
+    targets: ["dot", "muse"],
+    text: "개선안 제시",
+  });
+  assert.match(fbCreate, /주제방: UX/);
+  assert.match(fbCreate, /AI 토론\(최대 3라운드, 호출 8회\)/);
+  assert.match(fbCreate, /@dot @muse/);
+
+  const snapWithGen = Core.parseDotRoomFeedSnapshot({
+    schema_version: 1,
+    rooms: [
+      {
+        id: "w0A0VxKHVtqT4_e0",
+        name: "주제방: 공통 회의실",
+        mode: "meeting",
+        meeting: { mode: "user_led", status: "running", generation: 4 },
+        messages: [],
+      },
+    ],
+  });
+  assert.equal(snapWithGen.rooms[0].id, "w0A0VxKHVtqT4_e0");
+  assert.equal(snapWithGen.rooms[0].meeting.generation, 4);
+});

@@ -19,6 +19,14 @@
         fetchFn: typeof fetch !== "undefined" ? fetch.bind(root) : null,
         storage: getSafeSessionStorage(root),
         AbortControllerCtor: typeof AbortController !== "undefined" ? AbortController : null,
+        cryptoObj: typeof crypto !== "undefined" ? crypto : null,
+        clipboard:
+          typeof navigator !== "undefined" && navigator && navigator.clipboard
+            ? navigator.clipboard
+            : null,
+        nowFn: function () {
+          return Date.now();
+        },
       });
     }
   }
@@ -28,6 +36,7 @@
   const SESSION_TOKEN_KEY = "ai_team_hub_pat_session";
   const SESSION_REPO_KEY = "ai_team_hub_repo_session";
   const TAB_ORDER = ["overview", "tasks", "prs", "agents", "chat"];
+  const MAX_RECENT_COMMANDS = 20;
 
   function initDashboardApp(options) {
     const doc = options.doc;
@@ -35,6 +44,14 @@
     const fetchFn = options.fetchFn;
     const storage = options.storage;
     const AbortControllerCtor = options.AbortControllerCtor;
+    const cryptoObj =
+      options.cryptoObj !== undefined
+        ? options.cryptoObj
+        : typeof globalThis !== "undefined" && globalThis.crypto
+        ? globalThis.crypto
+        : null;
+    const clipboard = options.clipboard || null;
+    const nowFn = typeof options.nowFn === "function" ? options.nowFn : () => Date.now();
 
     if (!doc || !Core) {
       return null;
@@ -44,6 +61,18 @@
     let currentRepoSlug = Core.DEFAULT_REPO;
     let activeRequestGeneration = 0;
     let activeAbortController = null;
+    let commandGeneration = 0;
+    let commandAbortController = null;
+    let controlState = {
+      enabled: false,
+      pr: null,
+      keyId: "k1",
+      authorId: null,
+      cryptoKey: null,
+    };
+    let recentCommands = [];
+    let newRoomTargets = new Set(["all"]);
+    let composerTargets = new Set(["all"]);
     let currentModel = null;
     let activeTab = "overview";
     let taskFilter = "all";
@@ -124,6 +153,43 @@
       agentGrid: doc.getElementById("agent-grid"),
       agentsEmptyFilter: doc.getElementById("agents-empty-filter"),
       chatHeading: doc.getElementById("chat-heading"),
+      controlModeBadge: doc.getElementById("control-mode-badge"),
+      controlAuthDetails: doc.getElementById("control-auth-details"),
+      controlPrInput: doc.getElementById("control-pr-input"),
+      controlKeyIdInput: doc.getElementById("control-key-id-input"),
+      controlAuthorIdInput: doc.getElementById("control-author-id-input"),
+      controlSecretInput: doc.getElementById("control-secret-input"),
+      enableControlBtn: doc.getElementById("enable-control-btn"),
+      disableControlBtn: doc.getElementById("disable-control-btn"),
+      newRoomToggleBtn: doc.getElementById("new-room-toggle-btn"),
+      chatRoomPills: doc.getElementById("chat-room-pills"),
+      newRoomPanel: doc.getElementById("new-room-panel"),
+      newRoomCloseBtn: doc.getElementById("new-room-close-btn"),
+      newRoomName: doc.getElementById("new-room-name"),
+      newRoomMode: doc.getElementById("new-room-mode"),
+      newRoomAiLimits: doc.getElementById("new-room-ai-limits"),
+      newRoomRounds: doc.getElementById("new-room-rounds"),
+      newRoomCalls: doc.getElementById("new-room-calls"),
+      newRoomTargets: doc.getElementById("new-room-targets"),
+      newRoomModeNote: doc.getElementById("new-room-mode-note"),
+      newRoomText: doc.getElementById("new-room-text"),
+      newRoomPreview: doc.getElementById("new-room-preview"),
+      newRoomSubmitBtn: doc.getElementById("new-room-submit-btn"),
+      newRoomCopyBtn: doc.getElementById("new-room-copy-btn"),
+      meetingComposer: doc.getElementById("meeting-composer"),
+      composerRoomLabel: doc.getElementById("composer-room-label"),
+      composerRoomHint: doc.getElementById("composer-room-hint"),
+      composerTargets: doc.getElementById("composer-targets"),
+      composerText: doc.getElementById("composer-text"),
+      composerSendBtn: doc.getElementById("composer-send-btn"),
+      composerCopyBtn: doc.getElementById("composer-copy-btn"),
+      decisionDetails: doc.getElementById("decision-details"),
+      decisionContentInput: doc.getElementById("decision-content-input"),
+      decisionConfirmChk: doc.getElementById("decision-confirm-chk"),
+      decisionSubmitBtn: doc.getElementById("decision-submit-btn"),
+      decisionCopyBtn: doc.getElementById("decision-copy-btn"),
+      commandFeedback: doc.getElementById("command-feedback"),
+      commandStatusList: doc.getElementById("command-status-list"),
       chatRoomSelect: doc.getElementById("chat-room-select"),
       chatSenderFilter: doc.getElementById("chat-sender-filter"),
       chatSearch: doc.getElementById("chat-search"),
@@ -136,6 +202,18 @@
       doc.querySelectorAll ? Array.from(doc.querySelectorAll("[data-task-filter]")) : [];
     const prFilterBtns =
       doc.querySelectorAll ? Array.from(doc.querySelectorAll("[data-pr-filter]")) : [];
+    const newRoomTargetBtns =
+      els.newRoomTargets && els.newRoomTargets.querySelectorAll
+        ? Array.from(els.newRoomTargets.querySelectorAll("[data-target]"))
+        : [];
+    const composerTargetBtns =
+      els.composerTargets && els.composerTargets.querySelectorAll
+        ? Array.from(els.composerTargets.querySelectorAll("[data-target]"))
+        : [];
+    const meetingActionBtns =
+      els.meetingComposer && els.meetingComposer.querySelectorAll
+        ? Array.from(els.meetingComposer.querySelectorAll("[data-meeting-action]"))
+        : [];
 
     function setVisible(node, visible) {
       if (!node) return;
@@ -309,6 +387,398 @@
       }
     }
 
+    function bytesToBase64Url(bytes) {
+      if (typeof Buffer !== "undefined") {
+        return Buffer.from(bytes)
+          .toString("base64")
+          .replace(/\+/g, "-")
+          .replace(/\//g, "_")
+          .replace(/=+$/g, "");
+      }
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 1) {
+        bin += String.fromCharCode(bytes[i]);
+      }
+      return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    }
+
+    function encodeUtf8Bytes(text) {
+      if (typeof TextEncoder !== "undefined") {
+        return new TextEncoder().encode(String(text));
+      }
+      if (typeof Buffer !== "undefined") {
+        return new Uint8Array(Buffer.from(String(text), "utf8"));
+      }
+      throw new Error("UTF-8 인코더를 사용할 수 없습니다.");
+    }
+
+    function generateCommandId() {
+      if (!cryptoObj || typeof cryptoObj.getRandomValues !== "function") {
+        throw new Error("암호학적 난수 생성기(Web Crypto)를 사용할 수 없습니다.");
+      }
+      const buf = new Uint8Array(8);
+      cryptoObj.getRandomValues(buf);
+      let hex = "";
+      for (let i = 0; i < buf.length; i += 1) {
+        hex += buf[i].toString(16).padStart(2, "0");
+      }
+      return `cmd-${hex}`;
+    }
+
+    async function importNonExtractableHmacKey(rawSecret) {
+      if (!cryptoObj || !cryptoObj.subtle || typeof cryptoObj.subtle.importKey !== "function") {
+        throw new Error("브라우저 Web Crypto Subtle API를 사용할 수 없습니다.");
+      }
+      return cryptoObj.subtle.importKey(
+        "raw",
+        encodeUtf8Bytes(rawSecret),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"]
+      );
+    }
+
+    async function signCommandInput(cryptoKey, signingInput) {
+      if (!cryptoObj || !cryptoObj.subtle || typeof cryptoObj.subtle.sign !== "function") {
+        throw new Error("브라우저 Web Crypto 서명 API를 사용할 수 없습니다.");
+      }
+      const sigBuf = await cryptoObj.subtle.sign("HMAC", cryptoKey, encodeUtf8Bytes(signingInput));
+      return bytesToBase64Url(new Uint8Array(sigBuf));
+    }
+
+    function purgeSessionStorageTokens() {
+      if (!storage) return;
+      try {
+        storage.removeItem(SESSION_TOKEN_KEY);
+        storage.removeItem(SESSION_REPO_KEY);
+      } catch (_) {
+        // Ignore storage errors in restricted environments.
+      }
+    }
+
+    function showCommandFeedback(message, kind) {
+      showBanner(els.commandFeedback, message, kind);
+    }
+
+    function syncTargetButtons(btns, targetSet, disablePickle) {
+      if (disablePickle && targetSet.has("pickle")) {
+        targetSet.delete("pickle");
+        if (targetSet.size === 0) {
+          targetSet.add("all");
+        }
+      }
+      for (const btn of btns) {
+        const key = btn.dataset && btn.dataset.target;
+        const isDisabled = Boolean(disablePickle && key === "pickle");
+        btn.disabled = isDisabled;
+        const active = !isDisabled && targetSet.has(key);
+        btn.classList.toggle("active", active);
+        if (btn.setAttribute) {
+          btn.setAttribute("aria-pressed", active ? "true" : "false");
+        }
+      }
+    }
+
+    function toggleTargetSelection(targetSet, targetKey, disablePickle) {
+      if (!targetKey || (disablePickle && targetKey === "pickle")) {
+        return;
+      }
+      if (targetKey === "all") {
+        targetSet.clear();
+        targetSet.add("all");
+        return;
+      }
+      targetSet.delete("all");
+      if (targetSet.has(targetKey)) {
+        targetSet.delete(targetKey);
+      } else {
+        targetSet.add(targetKey);
+      }
+      if (targetSet.size === 0) {
+        targetSet.add("all");
+      }
+    }
+
+    function getTargetList(targetSet, disablePickle) {
+      const list = Array.from(targetSet).filter((t) => !(disablePickle && t === "pickle"));
+      return list.length > 0 ? list : ["all"];
+    }
+
+    function syncControlModeUi() {
+      if (els.controlModeBadge) {
+        if (controlState.enabled && controlState.pr) {
+          els.controlModeBadge.textContent = `제어 모드 · PR #${controlState.pr} (메모리 전용)`;
+          els.controlModeBadge.className = "badge st-ok";
+        } else {
+          els.controlModeBadge.textContent = "읽기 전용";
+          els.controlModeBadge.className = "badge st-unknown";
+        }
+      }
+      setVisible(els.disableControlBtn, controlState.enabled);
+      if (els.rememberSession) {
+        if (controlState.enabled) {
+          els.rememberSession.checked = false;
+          els.rememberSession.disabled = true;
+        } else {
+          els.rememberSession.disabled = false;
+        }
+      }
+      updateNewRoomPreview();
+      if (currentModel) {
+        updateComposerUi(currentModel);
+      }
+    }
+
+    function abortInFlightCommands() {
+      commandGeneration += 1;
+      if (commandAbortController) {
+        try {
+          commandAbortController.abort();
+        } catch (_) {
+          // Ignore abort errors.
+        }
+        commandAbortController = null;
+      }
+    }
+
+    function disableControlMode(opts) {
+      abortInFlightCommands();
+      controlState = {
+        enabled: false,
+        pr: null,
+        keyId: "k1",
+        authorId: null,
+        cryptoKey: null,
+      };
+      if (els.controlSecretInput) {
+        els.controlSecretInput.value = "";
+      }
+      if (opts && opts.clearFields) {
+        if (els.controlPrInput) els.controlPrInput.value = "";
+        if (els.controlKeyIdInput) els.controlKeyIdInput.value = "k1";
+        if (els.controlAuthorIdInput) els.controlAuthorIdInput.value = "";
+      }
+      syncControlModeUi();
+      if (!(opts && opts.silent)) {
+        showCommandFeedback("제어 모드를 해제하고 비추출 서명 키를 메모리에서 제거했습니다.", "");
+      }
+    }
+
+    function formatCommandStatusLabel(status) {
+      switch (status) {
+        case "accepted":
+          return { text: "접수됨 (실행 대기)", cls: "st-warn" };
+        case "executed":
+          return { text: "실행 완료", cls: "st-ok" };
+        case "executed_feed_failed":
+          return { text: "실행 완료·뷰어 갱신 실패", cls: "st-protect" };
+        case "duplicate":
+          return { text: "중복 무시", cls: "st-unknown" };
+        case "failed":
+          return { text: "실패", cls: "st-block" };
+        default:
+          return { text: String(status || "미확인"), cls: "st-unknown" };
+      }
+    }
+
+    function renderCommandStatusList() {
+      if (!els.commandStatusList) return;
+      clearChildren(els.commandStatusList);
+      if (recentCommands.length === 0) {
+        setVisible(els.commandStatusList, false);
+        return;
+      }
+      setVisible(els.commandStatusList, true);
+      const heading = el("div", "cmd-status-title", "최근 제어 명령 상태 (접수·실행 구분 표시)");
+      els.commandStatusList.appendChild(heading);
+      for (const cmd of recentCommands) {
+        const row = el("div", "cmd-status-item");
+        const badgeInfo = formatCommandStatusLabel(cmd.status);
+        const top = el("div", "cmd-status-head");
+        top.appendChild(el("span", `badge ${badgeInfo.cls}`, badgeInfo.text));
+        top.appendChild(codeEl(cmd.id));
+        top.appendChild(el("span", "muted", cmd.op));
+        if (cmd.roomId) {
+          top.appendChild(el("span", "chat-turn-tag", `방 ${cmd.roomId}`));
+        }
+        row.appendChild(top);
+        row.appendChild(
+          el("div", "cmd-status-detail", `${cmd.summary}${cmd.detail ? ` — ${cmd.detail}` : ""}`)
+        );
+        els.commandStatusList.appendChild(row);
+      }
+    }
+
+    function upsertRecentCommand(entry) {
+      const idx = recentCommands.findIndex((c) => c.id === entry.id);
+      if (idx >= 0) {
+        recentCommands[idx] = Object.assign({}, recentCommands[idx], entry);
+      } else {
+        recentCommands.unshift(entry);
+        if (recentCommands.length > MAX_RECENT_COMMANDS) {
+          recentCommands = recentCommands.slice(0, MAX_RECENT_COMMANDS);
+        }
+      }
+      renderCommandStatusList();
+    }
+
+    function mergeControlAcks(acks) {
+      if (!Array.isArray(acks) || acks.length === 0) return;
+      for (const ack of acks) {
+        const existing = recentCommands.find((c) => c.id === ack.id);
+        const defaultDetail =
+          ack.status === "executed_feed_failed"
+            ? "Muse VM 명령 실행은 완료됐으나 스냅샷 뷰어 갱신에 실패했습니다."
+            : ack.summary || "";
+        if (existing) {
+          existing.status = ack.status || existing.status;
+          existing.roomId = ack.roomId || existing.roomId;
+          existing.detail = ack.summary || defaultDetail || existing.detail;
+        } else {
+          recentCommands.push({
+            id: ack.id,
+            op: ack.op || "command",
+            summary: ack.summary || ack.op || "제어 명령",
+            status: ack.status || "executed",
+            detail: defaultDetail,
+            roomId: ack.roomId || null,
+          });
+        }
+      }
+      if (recentCommands.length > MAX_RECENT_COMMANDS) {
+        recentCommands = recentCommands.slice(0, MAX_RECENT_COMMANDS);
+      }
+      renderCommandStatusList();
+    }
+
+    function getNewRoomDraft() {
+      const name = els.newRoomName ? els.newRoomName.value.trim() : "";
+      const mode = els.newRoomMode ? els.newRoomMode.value : "user_led";
+      const isAi = mode === "ai_discussion";
+      const maxRoundsRaw = els.newRoomRounds ? Number(els.newRoomRounds.value) : 2;
+      const maxCallsRaw = els.newRoomCalls ? Number(els.newRoomCalls.value) : 6;
+      const maxRounds = Number.isSafeInteger(maxRoundsRaw)
+        ? Math.min(5, Math.max(1, maxRoundsRaw))
+        : 2;
+      const maxCalls = Number.isSafeInteger(maxCallsRaw)
+        ? Math.min(30, Math.max(1, maxCallsRaw))
+        : 6;
+      const targets = getTargetList(newRoomTargets, isAi);
+      const text = els.newRoomText ? els.newRoomText.value.trim() : "";
+      return { name, mode: isAi ? "ai_discussion" : "user_led", isAi, maxRounds, maxCalls, targets, text };
+    }
+
+    function updateNewRoomPreview() {
+      const draft = getNewRoomDraft();
+      setVisible(els.newRoomAiLimits, draft.isAi);
+      syncTargetButtons(newRoomTargetBtns, newRoomTargets, draft.isAi);
+      if (els.newRoomModeNote) {
+        els.newRoomModeNote.textContent = draft.isAi
+          ? "AI 토론(opt-in): dot·muse만 참여하며 호출 전 예약이 강제됩니다(Pickle 자동 제외). 최대 라운드·호출 상한 도달 시 자동 중지됩니다."
+          : "기본값은 사용자 주도 모드입니다. 방장이 호출한 대상만 1회 응답하며 AI 간 자동 연쇄 호출이 발생하지 않습니다.";
+      }
+      if (!els.newRoomPreview) return;
+      const modeDesc = draft.isAi
+        ? `AI 토론 (최대 ${draft.maxRounds}라운드 · 호출 ${draft.maxCalls}회 · 기본 시간 제한 10분 · Pickle 제외)`
+        : "사용자 주도 (기본)";
+      const sendDesc =
+        controlState.enabled && controlState.pr
+          ? `제어 PR #${controlState.pr} HMAC-SHA256 서명 전송 (키 ${controlState.keyId})`
+          : "읽기 전용 (전송 전 제어 모드 켜기 또는 Discord 지시문 복사)";
+      const targetDesc = draft.targets.map((t) => `@${t}`).join(", ");
+      els.newRoomPreview.textContent =
+        `실행 전 미리보기 · 방: ${draft.name || "(미입력)"} · 방식: ${modeDesc} · 대상: ${targetDesc}` +
+        `${draft.text ? ` · 첫 안건: ${draft.text.slice(0, 80)}${draft.text.length > 80 ? "…" : ""}` : " · 첫 안건: 없음"}` +
+        ` · 경로: ${sendDesc}`;
+    }
+
+    function getSelectedChatRoom(model) {
+      if (!model || !model.chat || !Array.isArray(model.chat.rooms) || chatRoomFilter === "all") {
+        return null;
+      }
+      return model.chat.rooms.find((r) => r.key === chatRoomFilter) || null;
+    }
+
+    function isControllableMeetingRoom(room) {
+      return Boolean(
+        room &&
+          room.mode === "meeting" &&
+          typeof room.id === "string" &&
+          /^[A-Za-z0-9_-]{16}$/.test(room.id)
+      );
+    }
+
+    function updateComposerUi(model) {
+      if (!els.meetingComposer) return;
+      const room = getSelectedChatRoom(model);
+      const controllable = isControllableMeetingRoom(room);
+      const isAiMode = Boolean(controllable && room.meeting && room.meeting.mode === "ai_discussion");
+
+      syncTargetButtons(composerTargetBtns, composerTargets, isAiMode);
+
+      if (els.composerRoomLabel) {
+        if (controllable) {
+          els.composerRoomLabel.textContent = `선택된 회의방: ${room.name}`;
+        } else if (room) {
+          els.composerRoomLabel.textContent = `${room.name} (읽기 전용 보호 방)`;
+        } else {
+          els.composerRoomLabel.textContent = "토론 지시 · 회의 제어";
+        }
+      }
+      if (els.composerRoomHint) {
+        if (controllable) {
+          const m = room.meeting || {};
+          const modeTxt = m.mode === "ai_discussion" ? "AI 토론" : "사용자 주도";
+          const genTxt =
+            m.generation !== null && m.generation !== undefined ? ` · 세대 #${m.generation}` : "";
+          const routeTxt =
+            controlState.enabled && controlState.pr
+              ? `제어 PR #${controlState.pr} 서명 전송 활성`
+              : "읽기 전용 · 지시문 복사 또는 연결 설정에서 제어 모드 켜기";
+          els.composerRoomHint.textContent = `${modeTxt} · 상태 ${m.status || "idle"} · 호출 ${m.usedCalls || 0}/${m.maxCalls || 0}${genTxt} · ${routeTxt}`;
+        } else if (room) {
+          els.composerRoomHint.textContent =
+            "기존 직접 연결 방·레거시 브릿지 방은 보호 대상이므로 제어 명령을 보낼 수 없습니다. 주제 회의방을 선택하거나 '+ 새 회의방'을 만드세요.";
+        } else {
+          els.composerRoomHint.textContent =
+            "위 주제방 칩에서 회의방을 선택하면 바로 토론 지시·회의 제어·최종 결정 기록을 보낼 수 있습니다.";
+        }
+      }
+
+      for (const btn of meetingActionBtns) {
+        btn.disabled = !controllable;
+      }
+      if (els.composerSendBtn) {
+        els.composerSendBtn.disabled = !controllable;
+      }
+      if (els.decisionSubmitBtn) {
+        els.decisionSubmitBtn.disabled = !controllable;
+      }
+    }
+
+    function resetStudioForms() {
+      if (els.newRoomName) els.newRoomName.value = "";
+      if (els.newRoomMode) els.newRoomMode.value = "user_led";
+      if (els.newRoomRounds) els.newRoomRounds.value = "2";
+      if (els.newRoomCalls) els.newRoomCalls.value = "6";
+      if (els.newRoomText) els.newRoomText.value = "";
+      newRoomTargets = new Set(["all"]);
+      composerTargets = new Set(["all"]);
+      setVisible(els.newRoomPanel, false);
+      if (els.newRoomToggleBtn && els.newRoomToggleBtn.setAttribute) {
+        els.newRoomToggleBtn.setAttribute("aria-expanded", "false");
+      }
+      if (els.composerText) els.composerText.value = "";
+      if (els.decisionContentInput) els.decisionContentInput.value = "";
+      if (els.decisionConfirmChk) els.decisionConfirmChk.checked = false;
+      if (els.decisionDetails) els.decisionDetails.open = false;
+      recentCommands = [];
+      renderCommandStatusList();
+      showCommandFeedback("", "");
+      updateNewRoomPreview();
+      syncTargetButtons(composerTargetBtns, composerTargets, false);
+    }
+
     function clearAllDashboardDom() {
       currentModel = null;
       setVisible(els.dashboardContent, false);
@@ -321,6 +791,7 @@
       clearChildren(els.waitingBody);
       clearChildren(els.doneBody);
       clearChildren(els.chatMessages);
+      clearChildren(els.chatRoomPills);
       if (els.chatRoomSelect) {
         clearChildren(els.chatRoomSelect);
         const allOpt = el("option", "", "전체 방");
@@ -351,6 +822,7 @@
         btn.classList.toggle("active", isAll);
         if (btn.setAttribute) btn.setAttribute("aria-pressed", isAll ? "true" : "false");
       }
+      resetStudioForms();
       setActiveTab("overview");
     }
 
@@ -364,21 +836,16 @@
         }
         activeAbortController = null;
       }
+      abortInFlightCommands();
     }
 
     function wipeTokenAndState(message, restoreFocus) {
       abortInFlightRequests();
+      disableControlMode({ silent: true, clearFields: true });
       memoryToken = "";
       els.tokenInput.value = "";
       els.rememberSession.checked = false;
-      if (storage) {
-        try {
-          storage.removeItem(SESSION_TOKEN_KEY);
-          storage.removeItem(SESSION_REPO_KEY);
-        } catch (_) {
-          // Ignore storage access errors in private browsing modes.
-        }
-      }
+      purgeSessionStorageTokens();
       els.connectBtn.disabled = false;
       els.refreshBtn.disabled = false;
       clearAllDashboardDom();
@@ -424,6 +891,325 @@
         link: resp.headers && resp.headers.get ? resp.headers.get("Link") : null,
         oauthScopes: resp.headers && resp.headers.get ? resp.headers.get("X-OAuth-Scopes") : null,
       };
+    }
+
+    async function githubGetViewer(token, signal) {
+      if (!fetchFn) {
+        throw new Error("fetch API를 사용할 수 없습니다.");
+      }
+      const url = Core.buildGitHubViewerUrl();
+      const resp = await fetchFn(url, {
+        method: "GET",
+        mode: "cors",
+        credentials: "omit",
+        cache: "no-store",
+        referrerPolicy: "no-referrer",
+        signal,
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+      });
+      if (!resp.ok) {
+        const err = new Error(`GitHub API HTTP ${resp.status}`);
+        err.status = resp.status;
+        throw err;
+      }
+      return resp.json();
+    }
+
+    async function githubPostComment(repoSlug, prNumber, bodyText, token, signal) {
+      if (!fetchFn) {
+        throw new Error("fetch API를 사용할 수 없습니다.");
+      }
+      const url = Core.buildGitHubCommentPostUrl(repoSlug, prNumber);
+      const resp = await fetchFn(url, {
+        method: "POST",
+        mode: "cors",
+        credentials: "omit",
+        cache: "no-store",
+        referrerPolicy: "no-referrer",
+        signal,
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        body: JSON.stringify({ body: bodyText }),
+      });
+      if (!resp.ok) {
+        const err = new Error(`GitHub API HTTP ${resp.status}`);
+        err.status = resp.status;
+        err.remaining =
+          resp.headers && resp.headers.get ? resp.headers.get("X-RateLimit-Remaining") : null;
+        throw err;
+      }
+      return resp.json();
+    }
+
+    async function enableControlMode() {
+      const token = getActiveToken();
+      if (!token) {
+        showBanner(
+          els.statusBanner,
+          "먼저 상단에서 GitHub PAT로 대시보드를 연결한 뒤 제어 모드를 켜세요.",
+          "error"
+        );
+        return false;
+      }
+      const pr = Core.validateControlPrNumber(els.controlPrInput ? els.controlPrInput.value : "");
+      if (!pr) {
+        showBanner(
+          els.statusBanner,
+          "전용 제어 PR 번호는 PR #1·#13을 제외한 2 이상 정수여야 합니다.",
+          "error"
+        );
+        return false;
+      }
+      const keyId = String((els.controlKeyIdInput && els.controlKeyIdInput.value) || "").trim();
+      if (!/^[A-Za-z0-9_-]{1,32}$/.test(keyId)) {
+        showBanner(els.statusBanner, "제어 키 ID는 1~32자 영문/숫자/_/- 형식이어야 합니다.", "error");
+        return false;
+      }
+      const rawSecret = String((els.controlSecretInput && els.controlSecretInput.value) || "");
+      if (rawSecret.length < 32) {
+        showBanner(els.statusBanner, "방장 제어 키는 32자 이상이어야 합니다.", "error");
+        return false;
+      }
+      if (els.controlSecretInput) {
+        els.controlSecretInput.value = "";
+      }
+
+      const rawAuthor = String(
+        (els.controlAuthorIdInput && els.controlAuthorIdInput.value) || ""
+      ).trim();
+      let authorId = null;
+      if (rawAuthor) {
+        const parsedAuthor = Number(rawAuthor);
+        if (!Number.isSafeInteger(parsedAuthor) || parsedAuthor <= 0) {
+          showBanner(els.statusBanner, "방장 GitHub 숫자 계정 ID는 양의 정수여야 합니다.", "error");
+          return false;
+        }
+        authorId = parsedAuthor;
+      }
+
+      // Immediately purge any sessionStorage token before enabling write/control mode.
+      purgeSessionStorageTokens();
+      if (els.rememberSession) {
+        els.rememberSession.checked = false;
+        els.rememberSession.disabled = true;
+      }
+
+      abortInFlightCommands();
+      const cmdGen = commandGeneration;
+      const reqGen = activeRequestGeneration;
+      const controller = AbortControllerCtor ? new AbortControllerCtor() : null;
+      const signal = controller ? controller.signal : undefined;
+      commandAbortController = controller;
+
+      function isStale() {
+        return (
+          cmdGen !== commandGeneration ||
+          reqGen !== activeRequestGeneration ||
+          Boolean(signal && signal.aborted)
+        );
+      }
+
+      try {
+        const cryptoKey = await importNonExtractableHmacKey(rawSecret);
+        if (isStale()) return false;
+
+        if (!authorId) {
+          const viewer = await githubGetViewer(token, signal);
+          if (isStale()) return false;
+          const fetchedId = viewer && Number(viewer.id);
+          if (!Number.isSafeInteger(fetchedId) || fetchedId <= 0) {
+            throw new Error("GitHub /user 응답에서 숫자 계정 ID를 확인하지 못했습니다.");
+          }
+          authorId = fetchedId;
+          if (els.controlAuthorIdInput) {
+            els.controlAuthorIdInput.value = String(authorId);
+          }
+        }
+
+        controlState = {
+          enabled: true,
+          pr,
+          keyId,
+          authorId,
+          cryptoKey,
+        };
+        syncControlModeUi();
+        showBanner(
+          els.statusBanner,
+          `제어 모드가 켜졌습니다 (전용 제어 PR #${pr} · 키 ID ${keyId} · 비추출 메모리 전용 · sessionStorage 비활성).`,
+          ""
+        );
+        showCommandFeedback(
+          `제어 모드 활성: PR #${pr}로 HMAC-SHA256 서명 명령을 전송할 수 있습니다. 사용 후 반드시 '연결 해제 / 토큰 삭제'를 누르세요.`,
+          ""
+        );
+        return true;
+      } catch (err) {
+        if (isStale()) return false;
+        if (els.rememberSession && !controlState.enabled) {
+          els.rememberSession.disabled = false;
+        }
+        const msg =
+          err && typeof err.status === "number"
+            ? describeApiError(err)
+            : (err && err.message) || "제어 모드 활성화에 실패했습니다.";
+        showBanner(els.statusBanner, msg, "error");
+        return false;
+      } finally {
+        if (cmdGen === commandGeneration && commandAbortController === controller) {
+          commandAbortController = null;
+        }
+      }
+    }
+
+    async function copyFallbackText(text, label) {
+      const leak = Core.findSensitiveLeak(text);
+      if (leak) {
+        showCommandFeedback(
+          `보안 차단: 지시문에서 민감 정보 패턴(${leak})이 감지되어 복사를 중단했습니다.`,
+          "error"
+        );
+        return false;
+      }
+      if (!clipboard || typeof clipboard.writeText !== "function") {
+        showCommandFeedback(
+          `복사 불가 (자동 실행되지 않음): 이 브라우저에서 클립보드 API를 사용할 수 없습니다. 아래 내용을 직접 복사해 Discord #일반에 붙여넣으세요: ${text}`,
+          "warn"
+        );
+        return false;
+      }
+      try {
+        await clipboard.writeText(text);
+        showCommandFeedback(
+          `복사됨 (자동 실행되지 않음): ${label} 지시문을 클립보드에 복사했습니다. Discord #일반에 붙여넣어 실행하세요.`,
+          ""
+        );
+        return true;
+      } catch (_) {
+        showCommandFeedback(
+          "클립보드 복사에 실패했습니다 (자동 실행되지 않음). 브라우저 권한을 확인하세요.",
+          "error"
+        );
+        return false;
+      }
+    }
+
+    async function submitSignedCommand(op, args, summaryText) {
+      const token = getActiveToken();
+      const parsedRepo = Core.parseRepoSlug(currentRepoSlug);
+      if (!parsedRepo || !token) {
+        showCommandFeedback("먼저 대시보드를 GitHub PAT로 연결하세요.", "error");
+        return { ok: false, reason: "no_auth" };
+      }
+      if (!controlState.enabled || !controlState.cryptoKey || !controlState.pr || !controlState.authorId) {
+        showCommandFeedback(
+          "현재 읽기 전용 모드입니다. '연결 설정'에서 제어 모드를 켜거나 '지시문 복사' 버튼을 사용하세요.",
+          "warn"
+        );
+        return { ok: false, reason: "read_only" };
+      }
+
+      // Pre-send sensitive data check BEFORE signing or network access.
+      const preLeak =
+        Core.findSensitiveLeak(Core.canonicalizeValue(args)) ||
+        Core.findSensitiveLeak(summaryText);
+      if (preLeak) {
+        showCommandFeedback(
+          `보안 차단: 명령 내용에서 민감 정보 패턴(${preLeak})이 감지되어 서명·전송을 중단했습니다.`,
+          "error"
+        );
+        return { ok: false, reason: "sensitive_leak" };
+      }
+
+      abortInFlightCommands();
+      const cmdGen = commandGeneration;
+      const reqGen = activeRequestGeneration;
+      const controller = AbortControllerCtor ? new AbortControllerCtor() : null;
+      const signal = controller ? controller.signal : undefined;
+      commandAbortController = controller;
+
+      function isStale() {
+        return (
+          cmdGen !== commandGeneration ||
+          reqGen !== activeRequestGeneration ||
+          Boolean(signal && signal.aborted)
+        );
+      }
+
+      try {
+        const id = generateCommandId();
+        const ts = nowFn();
+        const signingInput = Core.buildCommandSigningInput({
+          repo: parsedRepo.slug,
+          pr: controlState.pr,
+          keyId: controlState.keyId,
+          authorId: controlState.authorId,
+          id,
+          ts,
+          op,
+          args,
+        });
+        const sig = await signCommandInput(controlState.cryptoKey, signingInput);
+        if (isStale()) return { ok: false, reason: "aborted" };
+
+        const commentBody = Core.buildCommandEnvelopeComment({
+          id,
+          ts,
+          keyId: controlState.keyId,
+          op,
+          args,
+          sig,
+          summary: summaryText,
+        });
+        const bodyLeak = Core.findSensitiveLeak(commentBody);
+        if (bodyLeak) {
+          showCommandFeedback(
+            `보안 차단: 전송 본문에서 민감 정보 패턴(${bodyLeak})이 감지되어 중단했습니다.`,
+            "error"
+          );
+          return { ok: false, reason: "sensitive_leak" };
+        }
+
+        await githubPostComment(parsedRepo.slug, controlState.pr, commentBody, token, signal);
+        if (isStale()) return { ok: false, reason: "aborted" };
+
+        upsertRecentCommand({
+          id,
+          op,
+          summary: summaryText,
+          status: "accepted",
+          detail: `GitHub 제어 PR #${controlState.pr} 등록 · Muse VM 실행 대기`,
+          roomId: args && args.room ? String(args.room) : null,
+        });
+        showCommandFeedback(
+          `접수됨 (${id}): GitHub 제어 PR #${controlState.pr}에 서명 명령을 등록했습니다. 아직 실행 완료가 아니며, Muse VM 실행 후 새로고침으로 상태를 확인하세요.`,
+          ""
+        );
+        return { ok: true, id };
+      } catch (err) {
+        if (isStale()) return { ok: false, reason: "aborted" };
+        let msg = describeApiError(err);
+        if (err && err.status === 403) {
+          msg =
+            "권한 부족(403): 제어 PR 댓글 작성에는 Fine-grained PAT의 최소 쓰기 권한(Pull requests/Issues Write)이 필요합니다.";
+        } else if (err && !err.status && err.message) {
+          msg = err.message;
+        }
+        showCommandFeedback(`전송 실패: ${msg}`, "error");
+        return { ok: false, reason: "error" };
+      } finally {
+        if (cmdGen === commandGeneration && commandAbortController === controller) {
+          commandAbortController = null;
+        }
+      }
     }
 
     function describeApiError(err) {
@@ -820,6 +1606,62 @@
       return `${yyyy}-${mm}-${dd} ${hh}:${mi} KST`;
     }
 
+    function selectChatRoom(roomKey) {
+      chatRoomFilter = roomKey || "all";
+      if (els.chatRoomSelect) {
+        els.chatRoomSelect.value = chatRoomFilter;
+      }
+      if (currentModel) {
+        renderChatPanel(currentModel);
+      }
+    }
+
+    function renderChatRoomPills(chat) {
+      if (!els.chatRoomPills) return;
+      clearChildren(els.chatRoomPills);
+
+      const allBtn = el("button", "room-pill", `전체 방 (${chat.rooms.length})`);
+      allBtn.type = "button";
+      allBtn.classList.toggle("active", chatRoomFilter === "all");
+      if (allBtn.setAttribute) {
+        allBtn.setAttribute("aria-pressed", chatRoomFilter === "all" ? "true" : "false");
+      }
+      allBtn.addEventListener("click", function () {
+        selectChatRoom("all");
+      });
+      els.chatRoomPills.appendChild(allBtn);
+
+      const statusMap = {
+        running: "진행 중",
+        paused: "일시정지",
+        stopped: "중지",
+        idle: "대기",
+      };
+      for (const r of chat.rooms) {
+        let tag = "";
+        if (r.mode === "meeting") {
+          const st = r.meeting ? statusMap[r.meeting.status] || r.meeting.status : "회의실";
+          tag = ` · ${st}`;
+        } else if (r.mode === "direct") {
+          tag = " · 직접 연결";
+        } else {
+          tag = " · 브릿지";
+        }
+        const btn = el("button", "room-pill", `${r.name}${tag}`);
+        btn.type = "button";
+        btn.dataset.roomKey = r.key;
+        const isActive = chatRoomFilter === r.key;
+        btn.classList.toggle("active", isActive);
+        if (btn.setAttribute) {
+          btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+        }
+        btn.addEventListener("click", function () {
+          selectChatRoom(r.key);
+        });
+        els.chatRoomPills.appendChild(btn);
+      }
+    }
+
     function renderChatPanel(model) {
       if (!els.chatMessages) return;
       const chat = model.chat || {
@@ -854,6 +1696,9 @@
         }
         els.chatRoomSelect.value = chatRoomFilter;
       }
+
+      renderChatRoomPills(chat);
+      updateComposerUi(model);
 
       const query = els.chatSearch ? els.chatSearch.value : "";
       const filtered = chat.messages.filter((m) => {
@@ -1333,6 +2178,77 @@
           return;
         }
 
+        const controlAcks = [];
+        if (controlState.enabled && controlState.pr) {
+          try {
+            const firstAckRes = await githubGetJson(
+              parsedRepo.slug,
+              `issues/${controlState.pr}/comments?per_page=100&page=1`,
+              token,
+              signal
+            );
+            if (isStale()) {
+              return;
+            }
+            let ackComments = Array.isArray(firstAckRes.data) ? firstAckRes.data : [];
+            const lastAckPage = Core.parseLinkPageNumber(firstAckRes.link, "last");
+            if (lastAckPage && lastAckPage > 1) {
+              if (lastAckPage === 2) {
+                const p2Res = await githubGetJson(
+                  parsedRepo.slug,
+                  `issues/${controlState.pr}/comments?per_page=100&page=2`,
+                  token,
+                  signal
+                );
+                if (isStale()) return;
+                ackComments = ackComments.concat(Array.isArray(p2Res.data) ? p2Res.data : []);
+              } else {
+                const prevAckRes = await githubGetJson(
+                  parsedRepo.slug,
+                  `issues/${controlState.pr}/comments?per_page=100&page=${lastAckPage - 1}`,
+                  token,
+                  signal
+                );
+                if (isStale()) return;
+                const lastPageAckRes = await githubGetJson(
+                  parsedRepo.slug,
+                  `issues/${controlState.pr}/comments?per_page=100&page=${lastAckPage}`,
+                  token,
+                  signal
+                );
+                if (isStale()) return;
+                ackComments = (Array.isArray(prevAckRes.data) ? prevAckRes.data : []).concat(
+                  Array.isArray(lastPageAckRes.data) ? lastPageAckRes.data : []
+                );
+              }
+            }
+            for (const c of ackComments) {
+              const ack = Core.parseCommandAckComment(c);
+              if (!ack) continue;
+              const ackLeak = Core.findSensitiveLeak(
+                `${ack.id} ${ack.op} ${ack.status} ${ack.roomId || ""} ${ack.summary}`
+              );
+              if (ackLeak) {
+                clearAllDashboardDom();
+                setAuthExpanded(true);
+                syncAuthControls();
+                showBanner(
+                  els.statusBanner,
+                  `보안 차단: 제어 PR #${controlState.pr} 결과 댓글에서 민감 정보 패턴(${ackLeak})이 감지되어 표시를 중단했습니다.`,
+                  "error"
+                );
+                return;
+              }
+              controlAcks.push(ack);
+            }
+          } catch (_) {
+            if (isStale()) {
+              return;
+            }
+            // Control ack polling failure does not block read-only dashboard display.
+          }
+        }
+
         const chatModel = Core.buildChatModel({
           fetched: chatFetched,
           snapshotJson,
@@ -1370,6 +2286,7 @@
         }
 
         renderDashboard(model);
+        mergeControlAcks(controlAcks);
         showBanner(els.statusBanner, "", "");
       } catch (err) {
         if (isStale()) {
@@ -1508,6 +2425,252 @@
       });
     }
 
+    if (els.enableControlBtn) {
+      els.enableControlBtn.addEventListener("click", function () {
+        enableControlMode();
+      });
+    }
+
+    if (els.disableControlBtn) {
+      els.disableControlBtn.addEventListener("click", function () {
+        disableControlMode();
+      });
+    }
+
+    function setNewRoomPanelOpen(open) {
+      setVisible(els.newRoomPanel, open);
+      if (els.newRoomToggleBtn && els.newRoomToggleBtn.setAttribute) {
+        els.newRoomToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      }
+      if (open) {
+        updateNewRoomPreview();
+        if (els.newRoomName && els.newRoomName.focus) {
+          els.newRoomName.focus();
+        }
+      }
+    }
+
+    if (els.newRoomToggleBtn) {
+      els.newRoomToggleBtn.addEventListener("click", function () {
+        const isCurrentlyHidden = Boolean(
+          els.newRoomPanel &&
+            (els.newRoomPanel.hidden ||
+              (els.newRoomPanel.classList && els.newRoomPanel.classList.contains("hidden")))
+        );
+        setNewRoomPanelOpen(isCurrentlyHidden);
+      });
+    }
+
+    if (els.newRoomCloseBtn) {
+      els.newRoomCloseBtn.addEventListener("click", function () {
+        setNewRoomPanelOpen(false);
+      });
+    }
+
+    for (const inputNode of [
+      els.newRoomName,
+      els.newRoomMode,
+      els.newRoomRounds,
+      els.newRoomCalls,
+      els.newRoomText,
+    ]) {
+      if (!inputNode) continue;
+      inputNode.addEventListener("input", updateNewRoomPreview);
+      inputNode.addEventListener("change", updateNewRoomPreview);
+    }
+
+    for (const btn of newRoomTargetBtns) {
+      btn.addEventListener("click", function () {
+        const draft = getNewRoomDraft();
+        toggleTargetSelection(newRoomTargets, btn.dataset && btn.dataset.target, draft.isAi);
+        updateNewRoomPreview();
+      });
+    }
+
+    if (els.newRoomSubmitBtn) {
+      els.newRoomSubmitBtn.addEventListener("click", async function () {
+        const draft = getNewRoomDraft();
+        if (!draft.name) {
+          showCommandFeedback("새 회의방 이름을 입력하세요 (최대 60자).", "error");
+          return;
+        }
+        const args = {
+          name: draft.name,
+          mode: draft.mode,
+          invite_muse: true,
+        };
+        if (draft.isAi) {
+          args.max_rounds = draft.maxRounds;
+          args.max_calls = draft.maxCalls;
+          args.speak_order = ["dot", "muse"];
+        }
+        if (draft.text) {
+          args.text = draft.text;
+          args.targets = draft.targets;
+        }
+        const res = await submitSignedCommand(
+          "create_topic_room",
+          args,
+          `새 회의방 생성: ${draft.name}`
+        );
+        if (res && res.ok) {
+          if (els.newRoomName) els.newRoomName.value = "";
+          if (els.newRoomText) els.newRoomText.value = "";
+          setNewRoomPanelOpen(false);
+          updateNewRoomPreview();
+        }
+      });
+    }
+
+    if (els.newRoomCopyBtn) {
+      els.newRoomCopyBtn.addEventListener("click", function () {
+        const draft = getNewRoomDraft();
+        if (!draft.name) {
+          showCommandFeedback("복사할 새 회의방 이름을 먼저 입력하세요.", "error");
+          return;
+        }
+        const cmdText = Core.formatDiscordFallbackCommand({
+          op: "create_topic_room",
+          name: draft.name,
+          mode: draft.mode,
+          maxRounds: draft.maxRounds,
+          maxCalls: draft.maxCalls,
+          targets: draft.targets,
+          text: draft.text,
+        });
+        copyFallbackText(cmdText, "새 회의방 생성");
+      });
+    }
+
+    for (const btn of composerTargetBtns) {
+      btn.addEventListener("click", function () {
+        const room = getSelectedChatRoom(currentModel);
+        const isAiMode = Boolean(
+          isControllableMeetingRoom(room) && room.meeting && room.meeting.mode === "ai_discussion"
+        );
+        toggleTargetSelection(composerTargets, btn.dataset && btn.dataset.target, isAiMode);
+        syncTargetButtons(composerTargetBtns, composerTargets, isAiMode);
+      });
+    }
+
+    for (const btn of meetingActionBtns) {
+      btn.addEventListener("click", async function () {
+        const action = btn.dataset && btn.dataset.meetingAction;
+        const room = getSelectedChatRoom(currentModel);
+        if (!isControllableMeetingRoom(room)) {
+          showCommandFeedback(
+            "주제 회의방을 먼저 선택하세요. 기존 직접 연결·브릿지 방은 제어할 수 없습니다.",
+            "error"
+          );
+          return;
+        }
+        const args = { room: room.id, action };
+        if (room.meeting && Number.isSafeInteger(room.meeting.generation)) {
+          args.expected_generation = room.meeting.generation;
+        }
+        await submitSignedCommand("meeting_control", args, `${room.name} 회의 ${action}`);
+      });
+    }
+
+    if (els.composerSendBtn) {
+      els.composerSendBtn.addEventListener("click", async function () {
+        const room = getSelectedChatRoom(currentModel);
+        if (!isControllableMeetingRoom(room)) {
+          showCommandFeedback(
+            "주제 회의방을 먼저 선택하세요. 기존 직접 연결·브릿지 방은 제어할 수 없습니다.",
+            "error"
+          );
+          return;
+        }
+        const text = els.composerText ? els.composerText.value.trim() : "";
+        if (!text) {
+          showCommandFeedback("보낼 토론 지시나 질문 내용을 입력하세요.", "error");
+          return;
+        }
+        const isAiMode = Boolean(room.meeting && room.meeting.mode === "ai_discussion");
+        const targets = getTargetList(composerTargets, isAiMode);
+        const res = await submitSignedCommand(
+          "meeting_post",
+          { room: room.id, text, targets },
+          `${room.name} 토론 지시`
+        );
+        if (res && res.ok && els.composerText) {
+          els.composerText.value = "";
+        }
+      });
+    }
+
+    if (els.composerCopyBtn) {
+      els.composerCopyBtn.addEventListener("click", function () {
+        const text = els.composerText ? els.composerText.value.trim() : "";
+        if (!text) {
+          showCommandFeedback("복사할 토론 지시 내용을 먼저 입력하세요.", "error");
+          return;
+        }
+        const room = getSelectedChatRoom(currentModel);
+        const isAiMode = Boolean(
+          isControllableMeetingRoom(room) && room.meeting && room.meeting.mode === "ai_discussion"
+        );
+        const targets = getTargetList(composerTargets, isAiMode);
+        const cmdText = Core.formatDiscordFallbackCommand({
+          op: "meeting_post",
+          roomName: room ? room.name : "회의실",
+          targets,
+          text,
+        });
+        copyFallbackText(cmdText, "토론 지시");
+      });
+    }
+
+    if (els.decisionSubmitBtn) {
+      els.decisionSubmitBtn.addEventListener("click", async function () {
+        const room = getSelectedChatRoom(currentModel);
+        if (!isControllableMeetingRoom(room)) {
+          showCommandFeedback("최종 결정을 기록할 주제 회의방을 먼저 선택하세요.", "error");
+          return;
+        }
+        const content = els.decisionContentInput ? els.decisionContentInput.value.trim() : "";
+        if (!content) {
+          showCommandFeedback("확정할 최종 결정 내용을 입력하세요.", "error");
+          return;
+        }
+        if (!els.decisionConfirmChk || !els.decisionConfirmChk.checked) {
+          showCommandFeedback(
+            "방장 최종 결정 확정 확인란을 체크한 뒤 전송하세요.",
+            "error"
+          );
+          return;
+        }
+        const res = await submitSignedCommand(
+          "meeting_add_minute",
+          { room: room.id, kind: "decision", content, approved: true },
+          `${room.name} 방장 최종 결정`
+        );
+        if (res && res.ok) {
+          if (els.decisionContentInput) els.decisionContentInput.value = "";
+          if (els.decisionConfirmChk) els.decisionConfirmChk.checked = false;
+          if (els.decisionDetails) els.decisionDetails.open = false;
+        }
+      });
+    }
+
+    if (els.decisionCopyBtn) {
+      els.decisionCopyBtn.addEventListener("click", function () {
+        const content = els.decisionContentInput ? els.decisionContentInput.value.trim() : "";
+        if (!content) {
+          showCommandFeedback("복사할 최종 결정 내용을 먼저 입력하세요.", "error");
+          return;
+        }
+        const room = getSelectedChatRoom(currentModel);
+        const cmdText = Core.formatDiscordFallbackCommand({
+          op: "meeting_add_minute",
+          roomName: room ? room.name : "회의실",
+          content,
+        });
+        copyFallbackText(cmdText, "최종 결정 기록");
+      });
+    }
+
     els.authForm.addEventListener("submit", function (ev) {
       ev.preventDefault();
       const repoInput = els.repoInput.value.trim() || Core.DEFAULT_REPO;
@@ -1521,13 +2684,14 @@
         return;
       }
       abortInFlightRequests();
+      disableControlMode({ silent: true });
       clearAllDashboardDom();
       currentRepoSlug = repoInput;
       memoryToken = tokenVal;
       els.tokenInput.value = "";
       if (storage) {
         try {
-          if (els.rememberSession.checked) {
+          if (els.rememberSession.checked && !controlState.enabled) {
             storage.setItem(SESSION_TOKEN_KEY, tokenVal);
             storage.setItem(SESSION_REPO_KEY, repoInput);
           } else {
@@ -1565,6 +2729,8 @@
 
     els.statusFilter.addEventListener("change", applyStatusFilter);
 
+    updateNewRoomPreview();
+
     if (storage) {
       try {
         const savedRepo = storage.getItem(SESSION_REPO_KEY);
@@ -1590,6 +2756,16 @@
       getActiveToken,
       syncAuthControls,
       setActiveTab,
+      enableControlMode,
+      disableControlMode,
+      getControlState: () => ({
+        enabled: controlState.enabled,
+        pr: controlState.pr,
+        keyId: controlState.keyId,
+        authorId: controlState.authorId,
+        hasCryptoKey: Boolean(controlState.cryptoKey),
+      }),
+      getRecentCommands: () => recentCommands.slice(),
       getActiveTab: () => activeTab,
       getModel: () => currentModel,
     };
