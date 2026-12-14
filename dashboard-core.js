@@ -128,7 +128,63 @@
     return `<!-- dotroom:cmd:v1 ${canonicalizeValue(meta)} -->\n${label}`;
   }
 
+  const DOTROOM_CMD_PREFIX_RE = /^\s*<!--\s*dotroom:cmd:v1\s+(\{[\s\S]*?\})\s*-->/;
   const DOTROOM_CMD_ACK_RE = /^\s*<!--\s*dotroom:cmd-ack:v1\s+(\{[\s\S]*?\})\s*-->/;
+  const ALLOWED_ACK_OPS = new Set([
+    "create_topic_room",
+    "meeting_post",
+    "meeting_control",
+    "meeting_add_minute",
+  ]);
+  const ALLOWED_ACK_STATUSES = new Set([
+    "executed",
+    "executed_feed_failed",
+    "failed",
+    "duplicate",
+  ]);
+
+  function buildAckSigningInput(params) {
+    return JSON.stringify([
+      "dotroom:cmd-ack:v1",
+      String(params.repo || "").trim().toLowerCase(),
+      Number(params.pr),
+      String(params.keyId || ""),
+      String(params.id || ""),
+      String(params.op || ""),
+      String(params.status || ""),
+      params.roomId ? String(params.roomId) : "",
+      String(params.summary || "").slice(0, 240),
+      Number(params.ts),
+    ]);
+  }
+
+  function parseCommandEnvelopeId(comment) {
+    if (!comment || typeof comment.body !== "string") {
+      return null;
+    }
+    const m = comment.body.match(DOTROOM_CMD_PREFIX_RE);
+    if (!m) {
+      return null;
+    }
+    let meta;
+    try {
+      meta = JSON.parse(m[1]);
+    } catch (_) {
+      return null;
+    }
+    if (!meta || typeof meta !== "object" || Array.isArray(meta) || meta.v !== 1) {
+      return null;
+    }
+    if (typeof meta.id !== "string" || !/^[A-Za-z0-9_-]{12,64}$/.test(meta.id)) {
+      return null;
+    }
+    return {
+      id: meta.id,
+      op: typeof meta.op === "string" ? meta.op : "",
+      keyId: typeof meta.keyId === "string" ? meta.keyId : "",
+      ts: Number.isSafeInteger(meta.ts) ? meta.ts : null,
+    };
+  }
 
   function parseCommandAckComment(comment) {
     if (!comment || typeof comment.body !== "string") {
@@ -144,16 +200,39 @@
     } catch (_) {
       return null;
     }
-    if (!ack || typeof ack !== "object" || Array.isArray(ack) || ack.v !== 1 || !ack.id) {
+    if (!ack || typeof ack !== "object" || Array.isArray(ack) || ack.v !== 1) {
+      return null;
+    }
+    if (typeof ack.id !== "string" || !/^[A-Za-z0-9_-]{12,64}$/.test(ack.id)) {
+      return null;
+    }
+    if (typeof ack.op !== "string" || !ALLOWED_ACK_OPS.has(ack.op)) {
+      return null;
+    }
+    if (typeof ack.status !== "string" || !ALLOWED_ACK_STATUSES.has(ack.status)) {
+      return null;
+    }
+    if (ack.roomId !== null && ack.roomId !== undefined && typeof ack.roomId !== "string") {
+      return null;
+    }
+    if (!Number.isSafeInteger(ack.ts) || ack.ts <= 0) {
+      return null;
+    }
+    if (typeof ack.keyId !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(ack.keyId)) {
+      return null;
+    }
+    if (typeof ack.sig !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(ack.sig)) {
       return null;
     }
     return {
-      id: String(ack.id),
-      op: String(ack.op || ""),
-      status: String(ack.status || ""),
+      id: ack.id,
+      op: ack.op,
+      status: ack.status,
       roomId: ack.roomId ? String(ack.roomId) : null,
-      summary: String(ack.summary || ""),
-      ts: Number.isSafeInteger(ack.ts) ? ack.ts : null,
+      summary: String(ack.summary || "").slice(0, 240),
+      ts: ack.ts,
+      keyId: ack.keyId,
+      sig: ack.sig,
     };
   }
 
@@ -985,6 +1064,8 @@
     canonicalizeValue,
     buildCommandSigningInput,
     buildCommandEnvelopeComment,
+    buildAckSigningInput,
+    parseCommandEnvelopeId,
     parseCommandAckComment,
     formatDiscordFallbackCommand,
     safeGitHubHttpsUrl,

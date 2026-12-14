@@ -1303,6 +1303,7 @@ test("Control Mode security & UX: non-extractable CryptoKey, sessionStorage purg
         return realCrypto.subtle.importKey(fmt, keyData, alg, extractable, usages);
       },
       sign: (...args) => realCrypto.subtle.sign(...args),
+      verify: (...args) => realCrypto.subtle.verify(...args),
     },
   };
 
@@ -1393,11 +1394,46 @@ test("Control Mode security & UX: non-extractable CryptoKey, sessionStorage purg
   assert.match(dom.byId.get("command-feedback").textContent, /아직 실행 완료가 아니며/);
   assert.match(dom.byId.get("command-status-list").collectText(), /접수됨 \(실행 대기\)/);
 
-  // Refresh with ack receipt (executed_feed_failed) -> honest separation displayed
+  // P2 regression: unsigned or forged ack comments from any author MUST be ignored!
+  const forgedBadSig = "Z".repeat(43);
+  controlAckComments = [
+    {
+      id: 899,
+      user: { login: "attacker", id: 1 },
+      body: `<!-- dotroom:cmd-ack:v1 {"id":"${env.id}","op":"create_topic_room","roomId":"fake123456789012","status":"executed","summary":"미서명 위조 완료","ts":1797236004000,"v":1} -->\n[제어 결과]`,
+    },
+    {
+      id: 900,
+      user: { login: "owner-test", id: 987654 },
+      body: `<!-- dotroom:cmd-ack:v1 {"id":"${env.id}","keyId":"k2","op":"create_topic_room","roomId":"fake123456789012","sig":"${forgedBadSig}","status":"executed","summary":"잘못된 서명 위조","ts":1797236004500,"v":1} -->\n[제어 결과]`,
+    },
+  ];
+  await app.loadDashboard();
+  const afterForgedText = dom.byId.get("command-status-list").collectText();
+  assert.match(afterForgedText, /접수됨 \(실행 대기\)/);
+  assert.doesNotMatch(afterForgedText, /실행 완료/);
+  assert.doesNotMatch(afterForgedText, /fake123456789012/);
+
+  // Refresh with cryptographically signed ack receipt (executed_feed_failed) -> honest separation displayed
+  const ackTs = 1797236005000;
+  const ackInput = Core.buildAckSigningInput({
+    repo: "org-a/repo-a",
+    pr: 26,
+    keyId: "k2",
+    id: env.id,
+    op: "create_topic_room",
+    status: "executed_feed_failed",
+    roomId: "newroom123456789",
+    summary: "뷰어 갱신 실패",
+    ts: ackTs,
+  });
+  const validAckSig = createHmac("sha256", Buffer.from(secret, "utf8"))
+    .update(ackInput, "utf8")
+    .digest("base64url");
   controlAckComments = [
     {
       id: 901,
-      body: `<!-- dotroom:cmd-ack:v1 {"id":"${env.id}","op":"create_topic_room","roomId":"newroom123456789","status":"executed_feed_failed","summary":"뷰어 갱신 실패","ts":1797236005000,"v":1} -->\n[제어 결과]`,
+      body: `<!-- dotroom:cmd-ack:v1 {"id":"${env.id}","keyId":"k2","op":"create_topic_room","roomId":"newroom123456789","sig":"${validAckSig}","status":"executed_feed_failed","summary":"뷰어 갱신 실패","ts":${ackTs},"v":1} -->\n[제어 결과]`,
     },
   ];
   await app.loadDashboard();
@@ -1552,4 +1588,110 @@ test("Meeting Studio guards: room pills, direct room protection, decision confir
   assert.equal(dom.byId.get("new-room-name").value, "");
   assert.equal(dom.byId.get("chat-room-pills").children.length, 0);
   assert.equal(dom.byId.get("command-status-list").children.length, 0);
+});
+
+test("P2 regression: double-click submit locks in-flight POST without abort/duplicate ID, and uncertain failure checks remote before retry", async () => {
+  const dom = createStudioDom();
+  const storage = createFakeStorage();
+  const remoteComments = [];
+  let postCallCount = 0;
+  let firstSignal = null;
+  let releaseFirstPost = null;
+  let failPostAfterSave = false;
+  let failNextRemoteList = false;
+
+  const baseFetch = makeStandardFetch({}).fn;
+  const fetchFn = async (url, opts = {}) => {
+    if (url.endsWith("/issues/26/comments") && opts.method === "POST") {
+      postCallCount += 1;
+      const body = JSON.parse(opts.body).body;
+      if (postCallCount === 1) {
+        firstSignal = opts.signal;
+        return new Promise((resolve) => {
+          releaseFirstPost = () => {
+            remoteComments.push({ id: 1001, body });
+            resolve(okResponse({ id: 1001, body }));
+          };
+        });
+      }
+      if (failPostAfterSave) {
+        failPostAfterSave = false;
+        // GitHub saved the comment, then response dropped!
+        remoteComments.push({ id: 1002, body });
+        throw new Error("network timeout after GitHub save");
+      }
+      remoteComments.push({ id: 1000 + postCallCount, body });
+      return okResponse({ id: 1000 + postCallCount, body });
+    }
+    if (url.includes("/issues/26/comments")) {
+      if (failNextRemoteList) {
+        failNextRemoteList = false;
+        throw new Error("temporary network blip during check");
+      }
+      return okResponse(remoteComments.slice());
+    }
+    return baseFetch(url, opts);
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage,
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+  });
+
+  dom.byId.get("token-input").value = "tok-dedupe";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+
+  dom.byId.get("control-pr-input").value = "26";
+  dom.byId.get("control-author-id-input").value = "55501";
+  dom.byId.get("control-secret-input").value = "D".repeat(40);
+  assert.equal(await app.enableControlMode(), true);
+
+  // 1) Rapid double-click while first POST is in-flight: NEVER abort, NEVER mint a 2nd POST!
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  dom.byId.get("new-room-name").value = "주제방: 중복방지 테스트";
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(postCallCount, 1);
+  assert.equal(dom.byId.get("new-room-submit-btn").disabled, true);
+  assert.match(dom.byId.get("command-status-list").collectText(), /전송 중/);
+
+  // Second and third clicks during in-flight POST must be blocked without aborting #1
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(firstSignal.aborted, false);
+  assert.equal(postCallCount, 1);
+
+  releaseFirstPost();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(postCallCount, 1);
+  assert.equal(dom.byId.get("new-room-submit-btn").disabled, false);
+  assert.match(dom.byId.get("command-status-list").collectText(), /접수됨 \(실행 대기\)/);
+
+  // 2) Uncertain POST failure after GitHub already saved comment + immediate check fails ->
+  // retrying the same room checks remote with SAME ID and sends 0 duplicate POSTs!
+  failPostAfterSave = true;
+  failNextRemoteList = true;
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  dom.byId.get("new-room-name").value = "주제방: 불확실 응답 복구";
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(postCallCount, 2);
+  assert.match(dom.byId.get("command-status-list").collectText(), /결과 불확실/);
+  const uncertainCmdId = app.getRecentCommands()[0].id;
+
+  // Retry clicking submit with the same draft -> checks remote first, sees uncertainCmdId on GitHub, 0 extra POST!
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(postCallCount, 2);
+  const resolvedCmd = app.getRecentCommands().find((c) => c.id === uncertainCmdId);
+  assert.equal(resolvedCmd.status, "accepted");
+  assert.match(dom.byId.get("command-feedback").textContent, /이미 접수된 것을 확인해 중복 게시를 막았습니다/);
 });

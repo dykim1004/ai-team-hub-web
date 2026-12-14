@@ -426,17 +426,50 @@ test("Signed command helpers: control PR guard, deterministic canonical signing 
   });
   assert.match(comment, /^<!-- dotroom:cmd:v1 \{.*\} -->\n새 회의방 생성: 주제방: 전략$/);
 
+  const unsignedAck = Core.parseCommandAckComment({
+    body: '<!-- dotroom:cmd-ack:v1 {"id":"cmd-0123456789ab","op":"create_topic_room","roomId":"abcd1234efgh5678","status":"executed","summary":"미서명 위조","ts":1797236001000,"v":1} -->\n[제어 결과]',
+  });
+  assert.equal(unsignedAck, null);
+
+  const validAckSig = "C".repeat(43);
   const ackOk = Core.parseCommandAckComment({
-    body: '<!-- dotroom:cmd-ack:v1 {"id":"cmd-1","op":"create_topic_room","roomId":"abcd1234efgh5678","status":"executed_feed_failed","summary":"뷰어 갱신 실패","ts":1797236001000,"v":1} -->\n[제어 결과]',
+    body: `<!-- dotroom:cmd-ack:v1 {"id":"cmd-0123456789ab","keyId":"k1","op":"create_topic_room","roomId":"abcd1234efgh5678","sig":"${validAckSig}","status":"executed_feed_failed","summary":"뷰어 갱신 실패","ts":1797236001000,"v":1} -->\n[제어 결과]`,
   });
   assert.deepEqual(ackOk, {
-    id: "cmd-1",
+    id: "cmd-0123456789ab",
     op: "create_topic_room",
     status: "executed_feed_failed",
     roomId: "abcd1234efgh5678",
     summary: "뷰어 갱신 실패",
     ts: 1797236001000,
+    keyId: "k1",
+    sig: validAckSig,
   });
+  assert.equal(
+    Core.buildAckSigningInput({
+      repo: "DYKIM1004/ai-team-hub",
+      pr: 26,
+      keyId: "k1",
+      id: "cmd-0123456789ab",
+      op: "create_topic_room",
+      status: "executed_feed_failed",
+      roomId: "abcd1234efgh5678",
+      summary: "뷰어 갱신 실패",
+      ts: 1797236001000,
+    }),
+    JSON.stringify([
+      "dotroom:cmd-ack:v1",
+      "dykim1004/ai-team-hub",
+      26,
+      "k1",
+      "cmd-0123456789ab",
+      "create_topic_room",
+      "executed_feed_failed",
+      "abcd1234efgh5678",
+      "뷰어 갱신 실패",
+      1797236001000,
+    ])
+  );
   assert.equal(Core.parseCommandAckComment({ body: "일반 댓글" }), null);
 
   const fbCreate = Core.formatDiscordFallbackCommand({

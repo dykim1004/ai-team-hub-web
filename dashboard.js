@@ -63,6 +63,8 @@
     let activeAbortController = null;
     let commandGeneration = 0;
     let commandAbortController = null;
+    let commandSubmitInFlight = false;
+    let pendingSubmission = null;
     let controlState = {
       enabled: false,
       pr: null,
@@ -402,6 +404,22 @@
       return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
     }
 
+    function base64UrlToBytes(b64u) {
+      const padded = String(b64u || "")
+        .replace(/-/g, "+")
+        .replace(/_/g, "/")
+        .padEnd(Math.ceil(String(b64u || "").length / 4) * 4, "=");
+      if (typeof Buffer !== "undefined") {
+        return new Uint8Array(Buffer.from(padded, "base64"));
+      }
+      const bin = atob(padded);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        out[i] = bin.charCodeAt(i);
+      }
+      return out;
+    }
+
     function encodeUtf8Bytes(text) {
       if (typeof TextEncoder !== "undefined") {
         return new TextEncoder().encode(String(text));
@@ -434,7 +452,7 @@
         encodeUtf8Bytes(rawSecret),
         { name: "HMAC", hash: "SHA-256" },
         false,
-        ["sign"]
+        ["sign", "verify"]
       );
     }
 
@@ -444,6 +462,43 @@
       }
       const sigBuf = await cryptoObj.subtle.sign("HMAC", cryptoKey, encodeUtf8Bytes(signingInput));
       return bytesToBase64Url(new Uint8Array(sigBuf));
+    }
+
+    async function verifyCommandAckWithKey(cryptoKey, ack, repoSlug, prNumber) {
+      if (
+        !cryptoKey ||
+        !ack ||
+        !ack.sig ||
+        ack.keyId !== controlState.keyId ||
+        !cryptoObj ||
+        !cryptoObj.subtle ||
+        typeof cryptoObj.subtle.verify !== "function"
+      ) {
+        return false;
+      }
+      try {
+        const input = Core.buildAckSigningInput({
+          repo: repoSlug,
+          pr: prNumber,
+          keyId: ack.keyId,
+          id: ack.id,
+          op: ack.op,
+          status: ack.status,
+          roomId: ack.roomId || "",
+          summary: ack.summary || "",
+          ts: ack.ts,
+        });
+        return Boolean(
+          await cryptoObj.subtle.verify(
+            "HMAC",
+            cryptoKey,
+            base64UrlToBytes(ack.sig),
+            encodeUtf8Bytes(input)
+          )
+        );
+      } catch (_) {
+        return false;
+      }
     }
 
     function purgeSessionStorageTokens() {
@@ -529,8 +584,27 @@
       }
     }
 
+    function syncCommandButtonsDisabled() {
+      const room = getSelectedChatRoom(currentModel);
+      const controllable = isControllableMeetingRoom(room);
+      if (els.newRoomSubmitBtn) {
+        els.newRoomSubmitBtn.disabled = commandSubmitInFlight;
+      }
+      for (const btn of meetingActionBtns) {
+        btn.disabled = commandSubmitInFlight || !controllable;
+      }
+      if (els.composerSendBtn) {
+        els.composerSendBtn.disabled = commandSubmitInFlight || !controllable;
+      }
+      if (els.decisionSubmitBtn) {
+        els.decisionSubmitBtn.disabled = commandSubmitInFlight || !controllable;
+      }
+    }
+
     function abortInFlightCommands() {
       commandGeneration += 1;
+      commandSubmitInFlight = false;
+      pendingSubmission = null;
       if (commandAbortController) {
         try {
           commandAbortController.abort();
@@ -539,6 +613,7 @@
         }
         commandAbortController = null;
       }
+      syncCommandButtonsDisabled();
     }
 
     function disableControlMode(opts) {
@@ -566,6 +641,10 @@
 
     function formatCommandStatusLabel(status) {
       switch (status) {
+        case "submitting":
+          return { text: "전송 중", cls: "st-unknown" };
+        case "uncertain":
+          return { text: "결과 불확실 (원격 확인 필요)", cls: "st-protect" };
         case "accepted":
           return { text: "접수됨 (실행 대기)", cls: "st-warn" };
         case "executed":
@@ -745,15 +824,7 @@
         }
       }
 
-      for (const btn of meetingActionBtns) {
-        btn.disabled = !controllable;
-      }
-      if (els.composerSendBtn) {
-        els.composerSendBtn.disabled = !controllable;
-      }
-      if (els.decisionSubmitBtn) {
-        els.decisionSubmitBtn.disabled = !controllable;
-      }
+      syncCommandButtonsDisabled();
     }
 
     function resetStudioForms() {
@@ -836,7 +907,6 @@
         }
         activeAbortController = null;
       }
-      abortInFlightCommands();
     }
 
     function wipeTokenAndState(message, restoreFocus) {
@@ -1004,17 +1074,12 @@
 
       abortInFlightCommands();
       const cmdGen = commandGeneration;
-      const reqGen = activeRequestGeneration;
       const controller = AbortControllerCtor ? new AbortControllerCtor() : null;
       const signal = controller ? controller.signal : undefined;
       commandAbortController = controller;
 
       function isStale() {
-        return (
-          cmdGen !== commandGeneration ||
-          reqGen !== activeRequestGeneration ||
-          Boolean(signal && signal.aborted)
-        );
+        return cmdGen !== commandGeneration || Boolean(signal && signal.aborted);
       }
 
       try {
@@ -1102,7 +1167,66 @@
       }
     }
 
+    async function fetchControlPrLatestComments(repoSlug, prNumber, token, signal) {
+      const firstRes = await githubGetJson(
+        repoSlug,
+        `issues/${prNumber}/comments?per_page=100&page=1`,
+        token,
+        signal
+      );
+      let comments = Array.isArray(firstRes.data) ? firstRes.data : [];
+      const lastPage = Core.parseLinkPageNumber(firstRes.link, "last");
+      if (lastPage && lastPage > 1) {
+        if (lastPage === 2) {
+          const p2Res = await githubGetJson(
+            repoSlug,
+            `issues/${prNumber}/comments?per_page=100&page=2`,
+            token,
+            signal
+          );
+          comments = comments.concat(Array.isArray(p2Res.data) ? p2Res.data : []);
+        } else {
+          const prevRes = await githubGetJson(
+            repoSlug,
+            `issues/${prNumber}/comments?per_page=100&page=${lastPage - 1}`,
+            token,
+            signal
+          );
+          const lastRes = await githubGetJson(
+            repoSlug,
+            `issues/${prNumber}/comments?per_page=100&page=${lastPage}`,
+            token,
+            signal
+          );
+          comments = (Array.isArray(prevRes.data) ? prevRes.data : []).concat(
+            Array.isArray(lastRes.data) ? lastRes.data : []
+          );
+        }
+      }
+      return comments;
+    }
+
+    async function checkRemoteCommandPresence(repoSlug, prNumber, cmdId, token, signal) {
+      try {
+        const comments = await fetchControlPrLatestComments(repoSlug, prNumber, token, signal);
+        return comments.some((c) => {
+          const parsed = Core.parseCommandEnvelopeId(c);
+          return Boolean(parsed && parsed.id === cmdId);
+        });
+      } catch (_) {
+        return false;
+      }
+    }
+
     async function submitSignedCommand(op, args, summaryText) {
+      if (commandSubmitInFlight) {
+        showCommandFeedback(
+          "이전 제어 명령이 전송 중입니다. 중복 생성을 막기 위해 완료될 때까지 기다려 주세요.",
+          "warn"
+        );
+        return { ok: false, reason: "in_flight" };
+      }
+
       const token = getActiveToken();
       const parsedRepo = Core.parseRepoSlug(currentRepoSlug);
       if (!parsedRepo || !token) {
@@ -1129,23 +1253,72 @@
         return { ok: false, reason: "sensitive_leak" };
       }
 
-      abortInFlightCommands();
+      const payloadKey = Core.canonicalizeValue({ op, args });
+      const isUncertainRetry = Boolean(
+        pendingSubmission &&
+          pendingSubmission.payloadKey === payloadKey &&
+          pendingSubmission.status === "uncertain"
+      );
+      const id = isUncertainRetry ? pendingSubmission.id : generateCommandId();
+
+      commandSubmitInFlight = true;
+      syncCommandButtonsDisabled();
       const cmdGen = commandGeneration;
-      const reqGen = activeRequestGeneration;
       const controller = AbortControllerCtor ? new AbortControllerCtor() : null;
       const signal = controller ? controller.signal : undefined;
       commandAbortController = controller;
 
       function isStale() {
-        return (
-          cmdGen !== commandGeneration ||
-          reqGen !== activeRequestGeneration ||
-          Boolean(signal && signal.aborted)
-        );
+        return cmdGen !== commandGeneration || Boolean(signal && signal.aborted);
       }
 
+      pendingSubmission = {
+        id,
+        op,
+        args,
+        payloadKey,
+        summary: summaryText,
+        status: "submitting",
+      };
+      upsertRecentCommand({
+        id,
+        op,
+        summary: summaryText,
+        status: "submitting",
+        detail: isUncertainRetry
+          ? `동일 ID(${id}) 원격 접수 여부 확인 중...`
+          : `GitHub 제어 PR #${controlState.pr} 전송 중...`,
+        roomId: args && args.room ? String(args.room) : null,
+      });
+
       try {
-        const id = generateCommandId();
+        if (isUncertainRetry) {
+          const alreadyPosted = await checkRemoteCommandPresence(
+            parsedRepo.slug,
+            controlState.pr,
+            id,
+            token,
+            signal
+          );
+          if (isStale()) return { ok: false, reason: "aborted" };
+          if (alreadyPosted) {
+            pendingSubmission = null;
+            upsertRecentCommand({
+              id,
+              op,
+              summary: summaryText,
+              status: "accepted",
+              detail: `GitHub 제어 PR #${controlState.pr} 원격 접수 확인 · Muse VM 실행 대기`,
+              roomId: args && args.room ? String(args.room) : null,
+            });
+            showCommandFeedback(
+              `접수됨 (${id}): 이전 전송이 GitHub 제어 PR #${controlState.pr}에 이미 접수된 것을 확인해 중복 게시를 막았습니다. Muse VM 실행 후 새로고침으로 확인하세요.`,
+              ""
+            );
+            return { ok: true, id, remoteConfirmed: true };
+          }
+        }
+
         const ts = nowFn();
         const signingInput = Core.buildCommandSigningInput({
           repo: parsedRepo.slug,
@@ -1171,6 +1344,15 @@
         });
         const bodyLeak = Core.findSensitiveLeak(commentBody);
         if (bodyLeak) {
+          pendingSubmission = null;
+          upsertRecentCommand({
+            id,
+            op,
+            summary: summaryText,
+            status: "failed",
+            detail: `민감 정보 패턴(${bodyLeak}) 차단`,
+            roomId: args && args.room ? String(args.room) : null,
+          });
           showCommandFeedback(
             `보안 차단: 전송 본문에서 민감 정보 패턴(${bodyLeak})이 감지되어 중단했습니다.`,
             "error"
@@ -1181,6 +1363,7 @@
         await githubPostComment(parsedRepo.slug, controlState.pr, commentBody, token, signal);
         if (isStale()) return { ok: false, reason: "aborted" };
 
+        pendingSubmission = null;
         upsertRecentCommand({
           id,
           op,
@@ -1196,18 +1379,75 @@
         return { ok: true, id };
       } catch (err) {
         if (isStale()) return { ok: false, reason: "aborted" };
+        const isDefiniteClientErr =
+          err && typeof err.status === "number" && err.status >= 400 && err.status < 500;
+        if (!isDefiniteClientErr) {
+          // Uncertain network/5xx failure: GitHub may already have saved the comment!
+          const alreadyPosted = await checkRemoteCommandPresence(
+            parsedRepo.slug,
+            controlState.pr,
+            id,
+            token,
+            signal
+          );
+          if (isStale()) return { ok: false, reason: "aborted" };
+          if (alreadyPosted) {
+            pendingSubmission = null;
+            upsertRecentCommand({
+              id,
+              op,
+              summary: summaryText,
+              status: "accepted",
+              detail: `GitHub 제어 PR #${controlState.pr} 원격 접수 확인 · Muse VM 실행 대기`,
+              roomId: args && args.room ? String(args.room) : null,
+            });
+            showCommandFeedback(
+              `접수됨 (${id}): 응답은 유실됐으나 GitHub 제어 PR #${controlState.pr} 원격 접수를 확인했습니다. 중복 전송하지 않고 실행 결과를 대기합니다.`,
+              ""
+            );
+            return { ok: true, id, remoteConfirmed: true };
+          }
+          if (pendingSubmission && pendingSubmission.id === id) {
+            pendingSubmission.status = "uncertain";
+          }
+          upsertRecentCommand({
+            id,
+            op,
+            summary: summaryText,
+            status: "uncertain",
+            detail: "전송 응답 불확실 — 새로고침 또는 재시도 시 동일 ID로 원격 접수 여부를 먼저 확인합니다.",
+            roomId: args && args.room ? String(args.room) : null,
+          });
+          showCommandFeedback(
+            `전송 결과 불확실 (${id}): 네트워크 오류로 응답을 받지 못했습니다. 중복 방 생성을 막기 위해 새로고침하거나 다시 누르면 동일 ID의 원격 접수 여부를 먼저 확인합니다.`,
+            "warn"
+          );
+          return { ok: false, reason: "uncertain", id };
+        }
+
+        pendingSubmission = null;
         let msg = describeApiError(err);
         if (err && err.status === 403) {
           msg =
             "권한 부족(403): 제어 PR 댓글 작성에는 Fine-grained PAT의 최소 쓰기 권한(Pull requests/Issues Write)이 필요합니다.";
-        } else if (err && !err.status && err.message) {
-          msg = err.message;
         }
+        upsertRecentCommand({
+          id,
+          op,
+          summary: summaryText,
+          status: "failed",
+          detail: msg,
+          roomId: args && args.room ? String(args.room) : null,
+        });
         showCommandFeedback(`전송 실패: ${msg}`, "error");
         return { ok: false, reason: "error" };
       } finally {
-        if (cmdGen === commandGeneration && commandAbortController === controller) {
-          commandAbortController = null;
+        if (cmdGen === commandGeneration) {
+          if (commandAbortController === controller) {
+            commandAbortController = null;
+          }
+          commandSubmitInFlight = false;
+          syncCommandButtonsDisabled();
         }
       }
     }
@@ -2179,52 +2419,38 @@
         }
 
         const controlAcks = [];
-        if (controlState.enabled && controlState.pr) {
+        const remoteCommandIds = new Set();
+        if (controlState.enabled && controlState.pr && controlState.cryptoKey) {
           try {
-            const firstAckRes = await githubGetJson(
+            const ackComments = await fetchControlPrLatestComments(
               parsedRepo.slug,
-              `issues/${controlState.pr}/comments?per_page=100&page=1`,
+              controlState.pr,
               token,
               signal
             );
             if (isStale()) {
               return;
             }
-            let ackComments = Array.isArray(firstAckRes.data) ? firstAckRes.data : [];
-            const lastAckPage = Core.parseLinkPageNumber(firstAckRes.link, "last");
-            if (lastAckPage && lastAckPage > 1) {
-              if (lastAckPage === 2) {
-                const p2Res = await githubGetJson(
-                  parsedRepo.slug,
-                  `issues/${controlState.pr}/comments?per_page=100&page=2`,
-                  token,
-                  signal
-                );
-                if (isStale()) return;
-                ackComments = ackComments.concat(Array.isArray(p2Res.data) ? p2Res.data : []);
-              } else {
-                const prevAckRes = await githubGetJson(
-                  parsedRepo.slug,
-                  `issues/${controlState.pr}/comments?per_page=100&page=${lastAckPage - 1}`,
-                  token,
-                  signal
-                );
-                if (isStale()) return;
-                const lastPageAckRes = await githubGetJson(
-                  parsedRepo.slug,
-                  `issues/${controlState.pr}/comments?per_page=100&page=${lastAckPage}`,
-                  token,
-                  signal
-                );
-                if (isStale()) return;
-                ackComments = (Array.isArray(prevAckRes.data) ? prevAckRes.data : []).concat(
-                  Array.isArray(lastPageAckRes.data) ? lastPageAckRes.data : []
-                );
-              }
-            }
             for (const c of ackComments) {
+              const cmdRef = Core.parseCommandEnvelopeId(c);
+              if (cmdRef && cmdRef.id) {
+                remoteCommandIds.add(cmdRef.id);
+              }
               const ack = Core.parseCommandAckComment(c);
               if (!ack) continue;
+              const verified = await verifyCommandAckWithKey(
+                controlState.cryptoKey,
+                ack,
+                parsedRepo.slug,
+                controlState.pr
+              );
+              if (isStale()) {
+                return;
+              }
+              if (!verified) {
+                // Strictly ignore unsigned, tampered, or wrong-key ack comments!
+                continue;
+              }
               const ackLeak = Core.findSensitiveLeak(
                 `${ack.id} ${ack.op} ${ack.status} ${ack.roomId || ""} ${ack.summary}`
               );
@@ -2286,6 +2512,22 @@
         }
 
         renderDashboard(model);
+        if (remoteCommandIds.size > 0) {
+          for (const cmd of recentCommands) {
+            if (cmd.status === "uncertain" && remoteCommandIds.has(cmd.id)) {
+              cmd.status = "accepted";
+              cmd.detail = `GitHub 제어 PR #${controlState.pr} 원격 접수 확인 · Muse VM 실행 대기`;
+            }
+          }
+          if (
+            pendingSubmission &&
+            pendingSubmission.status === "uncertain" &&
+            remoteCommandIds.has(pendingSubmission.id)
+          ) {
+            pendingSubmission = null;
+          }
+          renderCommandStatusList();
+        }
         mergeControlAcks(controlAcks);
         showBanner(els.statusBanner, "", "");
       } catch (err) {
