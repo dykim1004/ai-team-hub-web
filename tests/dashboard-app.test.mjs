@@ -1076,6 +1076,8 @@ test("Meeting room display: renders signed bridge comments, meeting status/minut
           decisions: [{ kind: "decision", actor: "owner", author: "나", content: "방장 확정 안건", status: "approved", approved_by: "owner" }],
           proposals: [{ kind: "proposal", actor: "muse", author: "Muse", content: "Muse 제안 초안", status: "proposed" }],
         },
+        minutes_total: 56,
+        minutes_truncated: true,
         messages: [{ id: 1, from: "owner", body: "@all 회의 시작", time: "2026-12-14T05:15:00Z", turn: 1 }],
       },
     ],
@@ -1098,9 +1100,11 @@ test("Meeting room display: renders signed bridge comments, meeting status/minut
   await new Promise((r) => setTimeout(r, 25));
 
   const chatText = dom.byId.get("chat-messages").collectText();
-  assert.match(chatText, /서명됨/);
+  assert.match(chatText, /서명 헤더\(브라우저 미검증\)/);
+  assert.doesNotMatch(chatText, /서명됨/);
   assert.match(chatText, /서명된 피클 보고/);
   assert.match(chatText, /회의 현황/);
+  assert.match(chatText, /일부 비결정 회의록이 생략되었습니다 \(전체 56건/);
   assert.match(chatText, /방장 확정 결정 \[승인\]/);
   assert.match(chatText, /AI 제안 \[제안\]/);
   assert.match(chatText, /호출 2\/9/);

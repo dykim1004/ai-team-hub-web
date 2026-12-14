@@ -530,10 +530,10 @@
       return null;
     }
     let rawBody = comment.body;
-    let signed = false;
+    let hasSignHeader = false;
     const signMatch = rawBody.match(DOTROOM_SIGN_PREFIX_RE);
     if (signMatch) {
-      signed = true;
+      hasSignHeader = true;
       rawBody = rawBody.slice(signMatch[0].length);
     } else if (/^\s*<!--\s*dotroom:sign:/i.test(rawBody)) {
       return null;
@@ -570,7 +570,8 @@
       source: prNumber ? `GitHub 브릿지 PR #${prNumber}` : "GitHub 브릿지",
       senderKey: sender.key,
       senderLabel: sender.label,
-      signed,
+      hasSignHeader,
+      signatureVerified: false,
       to: Array.isArray(meta.to) ? meta.to.map((x) => String(x || "").trim()).filter(Boolean) : [],
       turn: typeof meta.turn === "number" && Number.isSafeInteger(meta.turn) ? meta.turn : null,
       replyTo: meta.replyTo ? String(meta.replyTo) : null,
@@ -653,6 +654,8 @@
         mode: r.mode ? String(r.mode) : null,
         meeting: normalizeMeetingMeta(r.meeting),
         minutes: normalizeMeetingMinutes(r.minutes),
+        minutesTruncated: Boolean(r.minutes_truncated),
+        minutesTotal: Number.isSafeInteger(r.minutes_total) ? r.minutes_total : null,
       });
       const rawMsgs = Array.isArray(r.messages) ? r.messages : [];
       for (const m of rawMsgs) {

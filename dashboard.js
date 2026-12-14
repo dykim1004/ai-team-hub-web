@@ -922,6 +922,15 @@
         if (r.meeting && r.meeting.callBudgetNote) {
           box.appendChild(el("div", "chat-time", r.meeting.callBudgetNote));
         }
+        if (r.minutesTruncated) {
+          box.appendChild(
+            el(
+              "div",
+              "chat-time",
+              `참고: 일부 비결정 회의록이 생략되었습니다${r.minutesTotal ? ` (전체 ${r.minutesTotal}건, 확정 결정은 우선 표시)` : ""}.`
+            )
+          );
+        }
         if (r.minutes) {
           const minuteLabels = [
             ["decisions", "방장 확정 결정"],
@@ -955,8 +964,14 @@
         const head = el("div", "chat-msg-head");
         head.appendChild(el("span", "chat-sender", m.senderLabel));
         head.appendChild(el("span", "chat-room-tag", `${m.roomName} (${m.source})`));
-        if (m.signed) {
-          head.appendChild(el("span", "chat-turn-tag", "서명됨"));
+        if (m.hasSignHeader) {
+          head.appendChild(
+            el(
+              "span",
+              "chat-turn-tag",
+              m.signatureVerified ? "서명 검증됨" : "서명 헤더(브라우저 미검증)"
+            )
+          );
         }
         if (m.turn !== null && m.turn !== undefined) {
           head.appendChild(el("span", "chat-turn-tag", `턴 #${m.turn}`));

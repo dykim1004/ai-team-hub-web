@@ -298,7 +298,8 @@ test("DotRoom signed envelope header stripping and meeting room snapshot/minutes
   };
   const parsed = Core.parseDotRoomEnvelopeComment(signedComment, { number: 42, title: "[브릿지] 공동 회의실" });
   assert.ok(parsed);
-  assert.equal(parsed.signed, true);
+  assert.equal(parsed.hasSignHeader, true);
+  assert.equal(parsed.signatureVerified, false);
   assert.equal(parsed.senderKey, "pickle");
   assert.equal(parsed.senderLabel, "Pickle");
   assert.equal(parsed.roomName, "공동 회의실");
