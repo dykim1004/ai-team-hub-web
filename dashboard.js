@@ -165,6 +165,7 @@
     let pendingOneTimeGeneratedSecret = "";
     let hasSavedDeviceKey = false;
     let userManuallyDisabledControl = false;
+    let deleteFailedSuppressAutoRestore = false;
     let controlState = {
       enabled: false,
       type: "hmac",
@@ -1282,6 +1283,7 @@
       abortInFlightCommands();
       clearOneTimeGeneratedSecret();
       userManuallyDisabledControl = false;
+      deleteFailedSuppressAutoRestore = false;
       const cmdGen = commandGeneration;
       const controller = AbortControllerCtor ? new AbortControllerCtor() : null;
       const signal = controller ? controller.signal : undefined;
@@ -1538,6 +1540,16 @@
         if (els.controlAckPubkeyInput && saved.ackPublicKeySpki) {
           els.controlAckPubkeyInput.value = saved.ackPublicKeySpki;
         }
+        if (savedType === "ecdsa-p256" && saved.publicKeySpki) {
+          pendingOneTimeGeneratedSecret =
+            `@Muse 대시보드 기기 공개키 등록해줘 (PR #${saved.pr}, keyId: ${saved.keyId}, type: ecdsa-p256, publicKey: ${saved.publicKeySpki})`;
+          if (els.generatedKeyStatus) {
+            els.generatedKeyStatus.textContent =
+              `이 기기에 저장된 비추출 개인키(ECDSA P-256 · 키 ID '${saved.keyId}')가 복원되었습니다. ` +
+              `아직 Muse VM에 공개키를 등록하지 않았다면 아래 버튼으로 동일 공개키 등록 문구를 다시 복사할 수 있습니다.`;
+          }
+          setVisible(els.generatedKeyBox, true);
+        }
         syncControlModeUi();
         return true;
       } catch (_) {
@@ -1546,15 +1558,40 @@
     }
 
     async function deleteSavedDeviceKey() {
+      // Immediately disable in-memory control mode, suppress auto-restore, and invalidate in-flight ops.
+      userManuallyDisabledControl = true;
+      deleteFailedSuppressAutoRestore = true;
+      disableControlMode({ silent: true });
+      const delGen = commandGeneration;
+
       if (keyStore && typeof keyStore.remove === "function") {
         try {
           await keyStore.remove();
         } catch (_) {
-          // Ignore IndexedDB deletion errors.
+          if (delGen !== commandGeneration) {
+            return false;
+          }
+          hasSavedDeviceKey = true;
+          syncControlModeUi();
+          showBanner(
+            els.statusBanner,
+            "저장된 기기 키 삭제에 실패했습니다(IndexedDB 오류). 메모리 제어는 해제되었고 자동 복원을 중지했습니다. '이 기기 저장 키 영구 삭제'를 다시 시도하세요.",
+            "error"
+          );
+          return false;
         }
       }
+
+      if (delGen !== commandGeneration) {
+        return false;
+      }
       hasSavedDeviceKey = false;
-      disableControlMode({ silent: true, clearFields: true });
+      deleteFailedSuppressAutoRestore = false;
+      if (els.controlPrInput) els.controlPrInput.value = "27";
+      if (els.controlKeyIdInput) els.controlKeyIdInput.value = "k1";
+      if (els.controlAuthorIdInput) els.controlAuthorIdInput.value = "";
+      if (els.controlAckPubkeyInput) els.controlAckPubkeyInput.value = "";
+      syncControlModeUi();
       showBanner(
         els.statusBanner,
         "이 기기에 저장된 비추출 제어 키를 영구 삭제하고 제어 모드를 해제했습니다.",
@@ -3384,7 +3421,9 @@
         return;
       }
       abortInFlightRequests();
-      userManuallyDisabledControl = false;
+      if (!deleteFailedSuppressAutoRestore) {
+        userManuallyDisabledControl = false;
+      }
       disableControlMode({ silent: true });
       clearAllDashboardDom();
       currentRepoSlug = repoInput;

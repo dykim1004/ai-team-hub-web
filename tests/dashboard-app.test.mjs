@@ -1714,6 +1714,7 @@ test("Asymmetric ECDSA P-256 device key: zero-secret auto-generation, public-key
 
   // Simulated IndexedDB keyStore (stores structured-cloned non-extractable CryptoKey)
   let storedRecord = null;
+  let failNextRemove = false;
   const fakeKeyStore = {
     async load() {
       return storedRecord;
@@ -1722,6 +1723,10 @@ test("Asymmetric ECDSA P-256 device key: zero-secret auto-generation, public-key
       storedRecord = rec;
     },
     async remove() {
+      if (failNextRemove) {
+        failNextRemove = false;
+        throw new Error("IndexedDB delete failed");
+      }
       storedRecord = null;
     },
   };
@@ -1865,9 +1870,31 @@ test("Asymmetric ECDSA P-256 device key: zero-secret auto-generation, public-key
   assert.equal(app.getControlState().hasCryptoKey, true);
   assert.equal(app.getControlState().hasAckVerifyKey, true);
 
-  // 6) Permanent delete removes key from IndexedDB & disables Control Mode
+  // P2 #2 regression: restored device key also restores public key registration box & copy!
+  assert.equal(dom.byId.get("generated-key-box").hidden, false);
+  assert.equal(await app.copyOneTimeGeneratedSecret(), true);
+  assert.equal(copied.length, 2);
+  assert.equal(copied[1], copied[0]);
+
+  // P2 #1 regression: IndexedDB delete failure reports error, disables memory control,
+  // suppresses auto-restore on refresh/re-auth, and keeps retry button visible!
+  failNextRemove = true;
+  assert.equal(await app.deleteSavedDeviceKey(), false);
+  assert.ok(storedRecord);
+  assert.equal(app.getControlState().enabled, false);
+  assert.equal(app.getControlState().hasCryptoKey, false);
+  assert.equal(app.getControlState().hasSavedDeviceKey, true);
+  assert.equal(dom.byId.get("delete-saved-key-btn").hidden, false);
+  assert.match(dom.byId.get("status-banner").textContent, /삭제에 실패/);
+
+  await app.loadDashboard();
+  assert.equal(app.getControlState().enabled, false);
+  assert.equal(app.getControlState().hasCryptoKey, false);
+
+  // 6) Retry permanent delete succeeds -> removes key from IndexedDB & shows success
   assert.equal(await app.deleteSavedDeviceKey(), true);
   assert.equal(storedRecord, null);
   assert.equal(app.getControlState().enabled, false);
   assert.equal(app.getControlState().hasSavedDeviceKey, false);
+  assert.match(dom.byId.get("status-banner").textContent, /영구 삭제/);
 });
