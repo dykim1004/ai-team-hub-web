@@ -187,6 +187,10 @@
     let commandSubmitInFlight = false;
     let pendingSubmission = null;
     let pendingOneTimeGeneratedSecret = "";
+    let showInitialKeySetupNotice = false;
+    let expandedMessageKeys = new Set();
+    let lastRenderedChatRoom = null;
+    let forceScrollToBottom = false;
     let pendingPollTimer = null;
     let pendingPollAttempts = 0;
     let pendingPollExhausted = false;
@@ -308,7 +312,9 @@
       chatControlPatNote: doc.getElementById("chat-control-pat-note"),
       chatQuickKeygenBtn: doc.getElementById("chat-quick-keygen-btn"),
       chatQuickCopyPubkeyBtn: doc.getElementById("chat-quick-copy-pubkey-btn"),
+      chatQuickDismissBtn: doc.getElementById("chat-quick-dismiss-btn"),
       chatOpenControlBtn: doc.getElementById("chat-open-control-btn"),
+      chatDrawerCopyPubkeyBtn: doc.getElementById("chat-drawer-copy-pubkey-btn"),
       chatDrawerControlBtn: doc.getElementById("chat-drawer-control-btn"),
       chatMoreBtn: doc.getElementById("chat-more-btn"),
       chatMoreDrawer: doc.getElementById("chat-more-drawer"),
@@ -790,11 +796,19 @@
 
     function clearOneTimeGeneratedSecret() {
       pendingOneTimeGeneratedSecret = "";
+      showInitialKeySetupNotice = false;
       if (els.generatedKeyStatus) {
         els.generatedKeyStatus.textContent = "";
       }
       setVisible(els.generatedKeyBox, false);
       setVisible(els.chatQuickCopyPubkeyBtn, false);
+      setVisible(els.chatQuickDismissBtn, false);
+      setVisible(els.chatDrawerCopyPubkeyBtn, false);
+    }
+
+    function dismissInitialKeySetupNotice() {
+      showInitialKeySetupNotice = false;
+      syncControlModeUi();
     }
 
     function generateRandomControlSecret() {
@@ -839,12 +853,12 @@
         }
       }
       setVisible(els.chatQuickKeygenBtn, !controlState.enabled);
-      setVisible(
-        els.chatQuickCopyPubkeyBtn,
-        Boolean(controlState.enabled && pendingOneTimeGeneratedSecret)
-      );
+      const hasCopyablePubkey = Boolean(controlState.enabled && pendingOneTimeGeneratedSecret);
+      setVisible(els.chatQuickCopyPubkeyBtn, Boolean(hasCopyablePubkey && showInitialKeySetupNotice));
+      setVisible(els.chatQuickDismissBtn, Boolean(controlState.enabled && showInitialKeySetupNotice));
+      setVisible(els.chatDrawerCopyPubkeyBtn, hasCopyablePubkey);
+      const missingPrPerm = Boolean(currentModel && currentModel.prs && !currentModel.prs.fetched);
       if (els.chatControlPatNote) {
-        const missingPrPerm = Boolean(currentModel && currentModel.prs && !currentModel.prs.fetched);
         if (missingPrPerm) {
           els.chatControlPatNote.textContent =
             "참고: PR 조회 실패 — PAT 권한·네트워크·API 제한을 확인하세요. 직접 방 생성·토론 지시 전송에는 Fine-grained PAT의 Issues: Read and write, Pull requests: Read and write, Contents: Read-only 권한이 필요합니다.";
@@ -853,12 +867,12 @@
           els.chatControlPatNote.textContent = "";
           setVisible(els.chatControlPatNote, false);
         }
-        if (els.chatControlBar) {
-          const hideBar = Boolean(
-            controlState.enabled && !pendingOneTimeGeneratedSecret && !missingPrPerm
-          );
-          els.chatControlBar.classList.toggle("kt-hidden-bar", hideBar);
-        }
+      }
+      if (els.chatControlBar) {
+        const hideBar = Boolean(
+          controlState.enabled && !showInitialKeySetupNotice && !missingPrPerm
+        );
+        els.chatControlBar.classList.toggle("kt-hidden-bar", hideBar);
       }
       if (els.rememberSession) {
         if (controlState.enabled) {
@@ -1252,11 +1266,12 @@
 
       syncTargetButtons(composerTargetBtns, composerTargets, isAiMode);
       if (els.composerTargetSelect) {
-        if (Array.isArray(els.composerTargetSelect.children)) {
-          for (const opt of els.composerTargetSelect.children) {
-            if (opt && opt.value === "pickle") {
-              opt.disabled = isAiMode;
-            }
+        const optList = Array.from(
+          els.composerTargetSelect.options || els.composerTargetSelect.children || []
+        );
+        for (const opt of optList) {
+          if (opt && opt.value === "pickle") {
+            opt.disabled = isAiMode;
           }
         }
         const activeTargets = getTargetList(composerTargets, isAiMode);
@@ -1331,6 +1346,9 @@
 
     function clearAllDashboardDom() {
       pendingAutoSelectRoomId = null;
+      expandedMessageKeys.clear();
+      lastRenderedChatRoom = null;
+      forceScrollToBottom = false;
       stopPendingCommandPoll({ resetAttempts: true });
       currentModel = null;
       setVisible(els.dashboardContent, false);
@@ -1644,6 +1662,7 @@
         if (modeType === "ecdsa-p256" && publicKeySpki) {
           pendingOneTimeGeneratedSecret =
             `@Muse 대시보드 기기 공개키 등록해줘 (PR #${pr}, keyId: ${keyId}, type: ecdsa-p256, publicKey: ${publicKeySpki})`;
+          showInitialKeySetupNotice = true;
           if (els.generatedKeyStatus) {
             els.generatedKeyStatus.textContent =
               `비추출 개인키(ECDSA P-256 · 키 ID '${keyId}')가 이 기기 브라우저 안에 생성되었습니다` +
@@ -1746,6 +1765,8 @@
       }
       try {
         await clipboard.writeText(pendingOneTimeGeneratedSecret);
+        showInitialKeySetupNotice = false;
+        syncControlModeUi();
         const copiedMsg =
           "Muse 등록용 공개키 문구를 클립보드에 복사했습니다(비밀키가 아닌 공개키만 포함). Discord에 붙여넣으면 Muse가 VM에 등록합니다.";
         showBanner(els.statusBanner, copiedMsg, "");
@@ -1826,6 +1847,7 @@
         if (savedType === "ecdsa-p256" && saved.publicKeySpki) {
           pendingOneTimeGeneratedSecret =
             `@Muse 대시보드 기기 공개키 등록해줘 (PR #${saved.pr}, keyId: ${saved.keyId}, type: ecdsa-p256, publicKey: ${saved.publicKeySpki})`;
+          showInitialKeySetupNotice = false;
           if (els.generatedKeyStatus) {
             els.generatedKeyStatus.textContent =
               `이 기기에 저장된 비추출 개인키(ECDSA P-256 · 키 ID '${saved.keyId}')가 복원되었습니다. ` +
@@ -2111,6 +2133,9 @@
         await githubPostComment(parsedRepo.slug, controlState.pr, commentBody, token, signal);
         if (isStale()) return { ok: false, reason: "aborted" };
 
+        if (op === "meeting_post") {
+          forceScrollToBottom = true;
+        }
         pendingSubmission = null;
         upsertRecentCommand({
           id,
@@ -2810,6 +2835,18 @@
         els.chatMeta.textContent = parts.join(" · ");
       }
 
+      const roomChanged = lastRenderedChatRoom !== chatRoomFilter;
+      const prevScrollTop =
+        typeof els.chatMessages.scrollTop === "number" ? els.chatMessages.scrollTop : 0;
+      const prevScrollHeight =
+        typeof els.chatMessages.scrollHeight === "number" ? els.chatMessages.scrollHeight : 0;
+      const prevClientHeight =
+        typeof els.chatMessages.clientHeight === "number" ? els.chatMessages.clientHeight : 0;
+      const wasNearBottom =
+        prevScrollHeight === 0 ||
+        prevClientHeight === 0 ||
+        prevScrollHeight - prevClientHeight - prevScrollTop <= 48;
+
       clearChildren(els.chatMessages);
 
       const meetingRooms = chat.rooms.filter((r) => {
@@ -2877,7 +2914,9 @@
         els.chatMessages.appendChild(box);
       }
 
-      for (const m of filtered) {
+      for (let msgIdx = 0; msgIdx < filtered.length; msgIdx += 1) {
+        const m = filtered[msgIdx];
+        const msgKey = `${m.roomKey || ""}:${m.id !== undefined && m.id !== null ? m.id : m.time || msgIdx}:${m.senderKey || ""}`;
         const isOwner = m.senderKey === "owner";
         const shortTime = formatShortChatTime(m.time) || formatChatTime(m.time);
         const fullTime = formatChatTime(m.time);
@@ -2888,17 +2927,22 @@
           if (m.to && m.to.length > 0) {
             container.appendChild(el("div", "kt-reply-tag", `↳ ${m.to.map((t) => `@${t}`).join(" ")}`));
           }
+          let clamped = isLongBody && !expandedMessageKeys.has(msgKey);
           const bodyEl = el("div", "chat-body", bodyText);
-          if (isLongBody) {
+          if (clamped) {
             bodyEl.classList.add("kt-body-clamped");
           }
           container.appendChild(bodyEl);
           if (isLongBody) {
-            let clamped = true;
-            const moreBtn = el("button", "kt-more-btn", "더보기");
+            const moreBtn = el("button", "kt-more-btn", clamped ? "더보기" : "접기");
             moreBtn.type = "button";
             moreBtn.addEventListener("click", function () {
               clamped = !clamped;
+              if (clamped) {
+                expandedMessageKeys.delete(msgKey);
+              } else {
+                expandedMessageKeys.add(msgKey);
+              }
               bodyEl.classList.toggle("kt-body-clamped", clamped);
               moreBtn.textContent = clamped ? "더보기" : "접기";
             });
@@ -2968,8 +3012,14 @@
       }
 
       if (typeof els.chatMessages.scrollHeight === "number") {
-        els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+        if (roomChanged || forceScrollToBottom || wasNearBottom) {
+          els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+        } else {
+          els.chatMessages.scrollTop = prevScrollTop;
+        }
       }
+      lastRenderedChatRoom = chatRoomFilter;
+      forceScrollToBottom = false;
 
       setVisible(els.chatEmpty, filtered.length === 0 && meetingRooms.length === 0);
     }
@@ -3615,6 +3665,18 @@
 
     if (els.chatQuickCopyPubkeyBtn) {
       els.chatQuickCopyPubkeyBtn.addEventListener("click", function () {
+        copyOneTimeGeneratedSecret();
+      });
+    }
+
+    if (els.chatQuickDismissBtn) {
+      els.chatQuickDismissBtn.addEventListener("click", function () {
+        dismissInitialKeySetupNotice();
+      });
+    }
+
+    if (els.chatDrawerCopyPubkeyBtn) {
+      els.chatDrawerCopyPubkeyBtn.addEventListener("click", function () {
         copyOneTimeGeneratedSecret();
       });
     }
