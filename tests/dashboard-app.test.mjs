@@ -2916,3 +2916,281 @@ test("Compact 1-line command status strip: collapsed by default showing latest s
   app.wipeTokenAndState("해제", false);
   assert.equal(statusList.hidden, true);
 });
+
+test("Who-to-whom target badges, per-agent dispatch reaction chips, chatroom refresh icon, and archive vs permanent delete separation", async () => {
+  const dom = createStudioDom();
+  const extraIds = [
+    ["chat-refresh-btn", "button"],
+    ["chat-more-btn", "button"],
+    ["chat-more-drawer", "div"],
+    ["room-archive-btn", "button"],
+    ["room-delete-details", "details"],
+    ["room-delete-target-label", "div"],
+    ["room-delete-confirm-chk", "input"],
+    ["room-delete-submit-btn", "button"],
+  ];
+  for (const [id, tag] of extraIds) {
+    if (!dom.byId.has(id)) {
+      dom.byId.set(id, new FakeElement(tag, id, dom));
+    }
+  }
+
+  const ackKp = await globalThis.crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"]
+  );
+  const ackSpki = Buffer.from(
+    await globalThis.crypto.subtle.exportKey("spki", ackKp.publicKey)
+  )
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+  dom.byId.get("control-ack-pubkey-input").value = ackSpki;
+
+  const snap = {
+    schema_version: 1,
+    updated_at: "2026-12-14T14:20:00Z",
+    rooms: [
+      {
+        id: "direct-room-1234",
+        name: "dot 직접 연결",
+        mode: "direct",
+        messages: [{ id: 1, from: "owner", body: "직접 방", time: "2026-12-14T14:00:00Z" }],
+      },
+      {
+        id: "room11aaaaaaaaaa",
+        name: "11",
+        mode: "meeting",
+        meeting: {
+          mode: "user_led",
+          status: "running",
+          generation: 1,
+          current_round: 0,
+          max_rounds: 2,
+          used_calls: 1,
+          max_calls: 6,
+          speak_order: ["dot", "muse", "pickle"],
+          archived: false,
+        },
+        messages: [
+          {
+            id: 10,
+            from: "owner",
+            to: ["dot", "muse", "pickle"],
+            dispatches: [
+              { target: "muse", state: "answered" },
+              { target: "dot", state: "reserved" },
+              { target: "pickle", state: "pending" },
+            ],
+            body: "모두 의견 주세요",
+            time: "2026-12-14T14:05:00Z",
+          },
+          {
+            id: 11,
+            from: "muse",
+            to: ["owner"],
+            body: "뮤즈 응답 완료했습니다",
+            time: "2026-12-14T14:06:00Z",
+          },
+          {
+            id: 12,
+            from: "owner",
+            to: ["muse"],
+            body: "뮤즈만 추가 확인",
+            time: "2026-12-14T14:07:00Z",
+          },
+        ],
+      },
+      {
+        id: "room11bbbbbbbbbb",
+        name: "11",
+        mode: "meeting",
+        meeting: {
+          mode: "user_led",
+          status: "stopped",
+          generation: 2,
+          current_round: 0,
+          max_rounds: 2,
+          used_calls: 0,
+          max_calls: 6,
+          archived: true,
+          archived_at: "2026-12-14T14:10:00Z",
+        },
+        messages: [{ id: 20, from: "owner", body: "보관된 중복 테스트 방", time: "2026-12-14T14:08:00Z" }],
+      },
+    ],
+  };
+
+  let statusFetches = 0;
+  const posted = [];
+  const ackComments = [];
+  const baseFetch = makeStandardFetch({ chatSnapshotRaw: JSON.stringify(snap) }).fn;
+  const fetchFn = async (url, opts = {}) => {
+    if (url.includes("/contents/STATUS.md")) {
+      statusFetches += 1;
+    }
+    if (url === "https://api.github.com/user") {
+      return okResponse({ id: 55502, login: "dykim1004" });
+    }
+    if (url.endsWith("/issues/27/comments") && opts.method === "POST") {
+      const body = JSON.parse(opts.body).body;
+      posted.push(body);
+      return okResponse({ id: 990 + posted.length, body });
+    }
+    if (url.includes("/issues/27/comments")) {
+      return okResponse(ackComments);
+    }
+    return baseFetch(url, opts);
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+    win: { location: { search: "?tab=chat" }, addEventListener() {} },
+  });
+
+  dom.byId.get("token-input").value = "tok-who-arch";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 35));
+  dom.byId.get("control-pr-input").value = "27";
+  dom.byId.get("control-key-id-input").value = "k1";
+  assert.equal(await app.generateAndEnableControlKey(), true);
+
+  // 1) Active rooms at top + archived room isolated inside collapsible 📦 보관함 (1)
+  const pillContainer = dom.byId.get("chat-room-pills");
+  const archiveGroup = pillContainer.children.find((ch) => ch.tagName === "DETAILS");
+  assert.ok(archiveGroup);
+  assert.equal(archiveGroup.open, false);
+  assert.match(archiveGroup.children[0].textContent, /보관함 \(1\)/);
+
+  // Select first active room "11" (room11aaaaaaaaaa)
+  const active11Btn = pillContainer.children.find(
+    (ch) => ch.dataset && ch.dataset.roomKey === "snapshot:room11aaaaaaaaaa"
+  );
+  assert.ok(active11Btn);
+  active11Btn.dispatch("click");
+
+  // 2) Verify who-to-whom pills & non-intrusive per-agent reaction chips!
+  const chatText = dom.byId.get("chat-messages").collectText();
+  assert.match(chatText, /나 → 전체/);
+  assert.match(chatText, /나 → Muse/);
+  assert.match(chatText, /→ 방장/);
+  assert.match(chatText, /✓ Muse/);
+  assert.match(chatText, /✍ DOT 작성 중/);
+  assert.match(chatText, /⏳ Pickle 대기/);
+
+  // 3) Chatroom ↻ refresh icon button triggers reload while keeping auth collapsed
+  const beforeFetches = statusFetches;
+  dom.byId.get("chat-refresh-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 35));
+  assert.ok(statusFetches > beforeFetches);
+  assert.equal(dom.byId.get("chat-refresh-btn").disabled, false);
+  assert.equal(dom.byId.get("auth-section").hidden, true);
+
+  // 4) Archive active room -> sends archive_topic_room { room: "room11aaaaaaaaaa", archived: true }
+  assert.match(dom.byId.get("room-archive-btn").textContent, /이 방 보관/);
+  assert.match(dom.byId.get("room-delete-target-label").textContent, /room11aaaaaaaaaa/);
+  dom.byId.get("room-archive-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(posted.length, 1);
+  const archEnv = JSON.parse(posted[0].match(/^<!-- dotroom:cmd:v1 (\{[\s\S]*?\}) -->/)[1]);
+  assert.equal(archEnv.op, "archive_topic_room");
+  assert.deepEqual(archEnv.args, { room: "room11aaaaaaaaaa", archived: true });
+
+  // 5) Direct room disables BOTH archive and delete buttons!
+  const directBtn = pillContainer.children.find(
+    (ch) => ch.dataset && ch.dataset.roomKey === "snapshot:direct-room-1234"
+  );
+  directBtn.dispatch("click");
+  assert.equal(dom.byId.get("room-archive-btn").disabled, true);
+  assert.equal(dom.byId.get("room-delete-submit-btn").disabled, true);
+  assert.match(dom.byId.get("room-delete-target-label").textContent, /보호 대상/);
+
+  // 6) Select archived duplicate-name room "11" (room11bbbbbbbbbb)
+  // Check confirm on active room first, then switch -> checkbox MUST auto-reset!
+  active11Btn.dispatch("click");
+  dom.byId.get("room-delete-confirm-chk").checked = true;
+  dom.byId.get("room-delete-details").open = true;
+
+  const archived11Btn = dom.byId
+    .get("chat-room-pills")
+    .children.find((ch) => ch.tagName === "DETAILS")
+    .children[1].children[0];
+  archived11Btn.dispatch("click");
+  assert.equal(dom.byId.get("room-delete-confirm-chk").checked, false);
+  assert.equal(dom.byId.get("room-delete-details").open, false);
+  assert.equal(dom.byId.get("composer-send-btn").disabled, true);
+  assert.equal(dom.byId.get("room-archive-btn").disabled, false);
+  assert.match(dom.byId.get("room-archive-btn").textContent, /보관 해제\(복원\)/);
+  assert.match(dom.byId.get("room-delete-target-label").textContent, /room11bbbbbbbbbb/);
+
+  // Clicking archive on archived room sends archived:false (restore)
+  dom.byId.get("room-archive-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(posted.length, 2);
+  const restoreEnv = JSON.parse(posted[1].match(/^<!-- dotroom:cmd:v1 (\{[\s\S]*?\}) -->/)[1]);
+  assert.equal(restoreEnv.op, "archive_topic_room");
+  assert.deepEqual(restoreEnv.args, { room: "room11bbbbbbbbbb", archived: false });
+
+  // Clicking delete without checkbox is blocked
+  dom.byId.get("room-delete-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(posted.length, 2);
+  assert.match(dom.byId.get("command-feedback").textContent, /확인란/);
+
+  // Checking confirm and submitting sends delete_topic_room bound to exact room11bbbbbbbbbb ID + confirm_name: "11"
+  dom.byId.get("room-delete-confirm-chk").checked = true;
+  dom.byId.get("room-delete-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(posted.length, 3);
+  const delEnv = JSON.parse(posted[2].match(/^<!-- dotroom:cmd:v1 (\{[\s\S]*?\}) -->/)[1]);
+  assert.equal(delEnv.op, "delete_topic_room");
+  assert.deepEqual(delEnv.args, { room: "room11bbbbbbbbbb", confirm_name: "11" });
+
+  // Signed executed ack for delete_topic_room switches selection away from deleted room back to "all"
+  const ackTs = Date.now();
+  const ackInput = Core.buildAckSigningInput({
+    repo: "org-a/repo-a",
+    pr: 27,
+    keyId: "ack-1",
+    id: delEnv.id,
+    op: "delete_topic_room",
+    status: "executed",
+    roomId: "room11bbbbbbbbbb",
+    summary: "방 영구 삭제 완료",
+    ts: ackTs,
+  });
+  const ackSigBuf = await globalThis.crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
+    ackKp.privateKey,
+    new TextEncoder().encode(ackInput)
+  );
+  const ackSig = Buffer.from(ackSigBuf)
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+  ackComments.push({
+    id: 999,
+    body: `<!-- dotroom:cmd-ack:v1 ${Core.canonicalizeValue({
+      v: 1,
+      id: delEnv.id,
+      op: "delete_topic_room",
+      status: "executed",
+      roomId: "room11bbbbbbbbbb",
+      summary: "방 영구 삭제 완료",
+      ts: ackTs,
+      keyId: "ack-1",
+      sig: ackSig,
+    })} -->\n[제어 결과]`,
+  });
+
+  await app.loadDashboard({ isAutoPoll: true });
+  assert.equal(dom.byId.get("chat-room-select").value, "all");
+});
