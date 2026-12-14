@@ -3854,12 +3854,22 @@
     if (winObj && typeof winObj.addEventListener === "function") {
       winObj.addEventListener("pagehide", function () {
         pageHidden = true;
-        stopPendingCommandPoll({ resetAttempts: true });
+        stopPendingCommandPoll();
         abortInFlightRequests();
         abortInFlightCommands();
+        els.connectBtn.disabled = false;
+        els.refreshBtn.disabled = false;
+        syncAuthControls();
       });
       winObj.addEventListener("pageshow", function () {
         pageHidden = false;
+        if (!activeAbortController) {
+          els.connectBtn.disabled = false;
+          els.refreshBtn.disabled = false;
+        }
+        syncAuthControls();
+        syncCommandButtonsDisabled();
+        schedulePendingCommandPollIfNeeded();
       });
     }
 

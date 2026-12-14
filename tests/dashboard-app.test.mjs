@@ -2376,9 +2376,21 @@ test("P2 regressions (PR #8): pagehide aborts in-flight auto-poll without resche
     releaseSlowFetch();
     await new Promise((r) => setTimeout(r, 35));
 
-    // Must NOT have rescheduled a second timer!
+    // Must NOT have rescheduled a second timer while page is hidden!
     assert.equal(app.isPendingAutoPollActive(), false);
     assert.equal(scheduled.length, 1);
+
+    // BFCache restore via pageshow -> buttons must be enabled, polling resumes with remaining budget, and refresh works!
+    winListeners.pageshow();
+    assert.equal(dom.byId.get("connect-btn").disabled, false);
+    assert.equal(dom.byId.get("refresh-btn").disabled, false);
+    assert.equal(app.isPendingAutoPollActive(), true);
+    assert.equal(scheduled.length, 2);
+
+    // Manual refresh after pageshow succeeds cleanly and leaves buttons enabled
+    await app.loadDashboard();
+    assert.equal(dom.byId.get("connect-btn").disabled, false);
+    assert.equal(dom.byId.get("refresh-btn").disabled, false);
   }
 
   // --- Case B: Executed ack arrives BEFORE feed includes new room -> keeps polling & auto-selects when feed arrives; manual pick cancels auto-select ---
