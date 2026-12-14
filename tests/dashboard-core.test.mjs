@@ -287,3 +287,62 @@ test("DotRoom chat parser handles bridge envelopes, ignores non-envelopes, merge
   assert.equal(bridgeMeta.truncated, true);
   assert.equal(bridgeMeta.totalMatched, 6);
 });
+
+test("DotRoom signed envelope header stripping and meeting room snapshot/minutes parsing", () => {
+  const validSig = "A".repeat(86);
+  const signedComment = {
+    id: 901,
+    created_at: "2026-12-14T05:00:00Z",
+    html_url: "https://github.com/org/repo/pull/42#issuecomment-901",
+    body: `<!-- dotroom:sign:v1 ${validSig} -->\r\n<!-- dotroom:v1 {"id":"p-1","room":"공동 회의실","from":"pickle","to":["owner","muse"],"replyTo":"mtg:abc"} -->\r\n[pickle] 서명된 피클 답변`,
+  };
+  const parsed = Core.parseDotRoomEnvelopeComment(signedComment, { number: 42, title: "[브릿지] 공동 회의실" });
+  assert.ok(parsed);
+  assert.equal(parsed.signed, true);
+  assert.equal(parsed.senderKey, "pickle");
+  assert.equal(parsed.senderLabel, "Pickle");
+  assert.equal(parsed.roomName, "공동 회의실");
+  assert.equal(parsed.body, "서명된 피클 답변");
+
+  const malformedSig = {
+    id: 902,
+    created_at: "2026-12-14T05:01:00Z",
+    body: `<!-- dotroom:sign:v1 too-short -->\n<!-- dotroom:v1 {"id":"p-2","room":"공동 회의실","from":"pickle"} -->\n[pickle] 거부`,
+  };
+  assert.equal(Core.parseDotRoomEnvelopeComment(malformedSig, { number: 42 }), null);
+
+  const meetingSnap = {
+    schema_version: 1,
+    updated_at: "2026-12-14T05:10:00Z",
+    rooms: [
+      {
+        id: "mtg1234567890abc",
+        name: "공동 회의실",
+        mode: "meeting",
+        meeting: {
+          mode: "ai_discussion",
+          status: "paused",
+          current_round: 1,
+          max_rounds: 2,
+          used_calls: 3,
+          max_calls: 9,
+          pending_dispatches: 0,
+          speak_order: ["dot", "muse", "pickle"],
+          call_budget_note: "호출 횟수 상한 기준(제공자 토큰 실측은 별도 계측 대상)",
+        },
+        minutes: {
+          decisions: [{ kind: "decision", actor: "owner", author: "나", content: "방장 최종 결정", status: "approved", approved_by: "owner" }],
+          proposals: [{ kind: "proposal", actor: "muse", author: "Muse", content: "운영안 제안", status: "proposed", approved_by: null }],
+        },
+        messages: [{ id: 1, from: "owner", body: "@all 안건", time: "2026-12-14T05:05:00Z", turn: 1 }],
+      },
+    ],
+  };
+  const snap = Core.parseDotRoomFeedSnapshot(meetingSnap);
+  assert.equal(snap.rooms.length, 1);
+  assert.equal(snap.rooms[0].source, "DotRoom 공동 회의실");
+  assert.equal(snap.rooms[0].meeting.mode, "ai_discussion");
+  assert.equal(snap.rooms[0].meeting.usedCalls, 3);
+  assert.equal(snap.rooms[0].minutes.decisions.length, 1);
+  assert.equal(snap.rooms[0].minutes.proposals.length, 1);
+});

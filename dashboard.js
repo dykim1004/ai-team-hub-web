@@ -889,11 +889,75 @@
       }
 
       clearChildren(els.chatMessages);
+
+      const meetingRooms = chat.rooms.filter((r) => {
+        if (chatRoomFilter !== "all" && r.key !== chatRoomFilter) {
+          return false;
+        }
+        return Boolean(r.meeting || r.minutes);
+      });
+      for (const r of meetingRooms) {
+        const box = el("article", "chat-msg meeting-summary");
+        const head = el("div", "chat-msg-head");
+        head.appendChild(el("span", "chat-sender", `${r.name} · 회의 현황`));
+        if (r.meeting) {
+          const modeLabel = r.meeting.mode === "ai_discussion" ? "AI 토론" : "사용자 주도";
+          const statusMap = {
+            running: "진행 중",
+            paused: "일시정지",
+            stopped: "중지됨",
+            idle: "대기",
+          };
+          const statusLabel = statusMap[r.meeting.status] || r.meeting.status;
+          head.appendChild(el("span", "chat-room-tag", `${modeLabel} · ${statusLabel}`));
+          head.appendChild(
+            el(
+              "span",
+              "chat-turn-tag",
+              `라운드 ${r.meeting.currentRound}/${r.meeting.maxRounds} · 호출 ${r.meeting.usedCalls}/${r.meeting.maxCalls}`
+            )
+          );
+        }
+        box.appendChild(head);
+        if (r.meeting && r.meeting.callBudgetNote) {
+          box.appendChild(el("div", "chat-time", r.meeting.callBudgetNote));
+        }
+        if (r.minutes) {
+          const minuteLabels = [
+            ["decisions", "방장 확정 결정"],
+            ["proposals", "AI 제안"],
+            ["agreements", "합의"],
+            ["disagreements", "이견"],
+            ["opinions", "의견"],
+            ["action_items", "액션 아이템"],
+          ];
+          const body = el("div", "chat-body");
+          const lines = [];
+          for (const [key, label] of minuteLabels) {
+            const list = r.minutes[key] || [];
+            for (const item of list) {
+              const badge = item.status === "approved" ? "[승인]" : "[제안]";
+              const who = item.author ? ` (${item.author})` : "";
+              const assign = item.assignee ? ` → ${item.assignee}` : "";
+              lines.push(`${label} ${badge}${who}: ${item.content}${assign}`);
+            }
+          }
+          body.textContent = lines.join("\n");
+          if (lines.length > 0) {
+            box.appendChild(body);
+          }
+        }
+        els.chatMessages.appendChild(box);
+      }
+
       for (const m of filtered) {
         const card = el("article", `chat-msg sender-${m.senderKey || "other"}`);
         const head = el("div", "chat-msg-head");
         head.appendChild(el("span", "chat-sender", m.senderLabel));
         head.appendChild(el("span", "chat-room-tag", `${m.roomName} (${m.source})`));
+        if (m.signed) {
+          head.appendChild(el("span", "chat-turn-tag", "서명됨"));
+        }
         if (m.turn !== null && m.turn !== undefined) {
           head.appendChild(el("span", "chat-turn-tag", `턴 #${m.turn}`));
         }
@@ -913,7 +977,7 @@
         els.chatMessages.appendChild(card);
       }
 
-      setVisible(els.chatEmpty, filtered.length === 0);
+      setVisible(els.chatEmpty, filtered.length === 0 && meetingRooms.length === 0);
     }
 
     function renderDashboard(model) {

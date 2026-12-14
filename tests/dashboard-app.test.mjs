@@ -1037,3 +1037,92 @@ test("P2 regression: chat fetches latest comment pages beyond 100 and marks 5-PR
   assert.equal(domCap.byId.get("badge-chat").textContent, "5+");
   assert.match(domCap.byId.get("chat-meta").textContent, /브릿지 PR 상한\(5건\) 초과/);
 });
+
+test("Meeting room display: renders signed bridge comments, meeting status/minutes, and blocks Unicode leaks in minutes", async () => {
+  const bridgePr = {
+    number: 42,
+    title: "[브릿지] 공동 회의실 중계 전용 PR",
+    head: { ref: "feat/dotroom-bridge-inbox-meeting" },
+    draft: false,
+    html_url: "https://github.com/org-a/repo-a/pull/42",
+  };
+  const validSig = "B".repeat(86);
+  const signedComment = {
+    id: 701,
+    created_at: "2026-12-14T05:20:00Z",
+    html_url: "https://github.com/org-a/repo-a/pull/42#issuecomment-701",
+    body: `<!-- dotroom:sign:v1 ${validSig} -->\n<!-- dotroom:v1 {"id":"sig-1","room":"공동 회의실","from":"pickle","to":["owner"]} -->\n[pickle] 서명된 피클 보고`,
+  };
+  const meetingSnap = {
+    schema_version: 1,
+    updated_at: "2026-12-14T05:25:00Z",
+    rooms: [
+      {
+        id: "mtg1234567890abc",
+        name: "공동 회의실",
+        mode: "meeting",
+        meeting: {
+          mode: "user_led",
+          status: "running",
+          current_round: 0,
+          max_rounds: 2,
+          used_calls: 2,
+          max_calls: 9,
+          pending_dispatches: 0,
+          speak_order: ["dot", "muse", "pickle"],
+          call_budget_note: "호출 횟수 상한 기준",
+        },
+        minutes: {
+          decisions: [{ kind: "decision", actor: "owner", author: "나", content: "방장 확정 안건", status: "approved", approved_by: "owner" }],
+          proposals: [{ kind: "proposal", actor: "muse", author: "Muse", content: "Muse 제안 초안", status: "proposed" }],
+        },
+        messages: [{ id: 1, from: "owner", body: "@all 회의 시작", time: "2026-12-14T05:15:00Z", turn: 1 }],
+      },
+    ],
+  };
+
+  const dom = createFakeDom();
+  App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn: makeStandardFetch({
+      openPrs: [...SAMPLE_OPEN_PRS, bridgePr],
+      bridgeComments: [signedComment],
+      chatSnapshotRaw: JSON.stringify(meetingSnap),
+    }).fn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+  });
+  dom.byId.get("token-input").value = "tok-meeting";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+
+  const chatText = dom.byId.get("chat-messages").collectText();
+  assert.match(chatText, /서명됨/);
+  assert.match(chatText, /서명된 피클 보고/);
+  assert.match(chatText, /회의 현황/);
+  assert.match(chatText, /방장 확정 결정 \[승인\]/);
+  assert.match(chatText, /AI 제안 \[제안\]/);
+  assert.match(chatText, /호출 2\/9/);
+
+  // Unicode-escaped email inside meeting minutes must be blocked after JSON.parse
+  const escapedEmail = ["min.leak", "\\u0040", "example.invalid"].join("");
+  const leakSnapRaw = `{"schema_version":1,"rooms":[{"id":"m1","name":"공동 회의실","mode":"meeting","minutes":{"decisions":[{"kind":"decision","actor":"owner","author":"나","content":"연락 ${escapedEmail}","status":"approved"}]},"messages":[]}]}`;
+  assert.equal(Core.findSensitiveLeak(leakSnapRaw), null);
+
+  const domLeak = createFakeDom();
+  App.initDashboardApp({
+    doc: domLeak,
+    core: Core,
+    fetchFn: makeStandardFetch({ chatSnapshotRaw: leakSnapRaw }).fn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+  });
+  domLeak.byId.get("token-input").value = "tok-min-leak";
+  domLeak.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.equal(domLeak.byId.get("dashboard-content").hidden, true);
+  assert.equal(domLeak.byId.get("chat-messages").children.length, 0);
+  assert.match(domLeak.byId.get("status-banner").textContent, /보안 차단/);
+});
