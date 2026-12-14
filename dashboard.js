@@ -873,8 +873,11 @@
             : "미러 스냅샷 미등록",
           `표시 ${filtered.length}/${chat.messages.length}건`,
         ];
+        if (chat.bridgePrsTruncated) {
+          parts.push(`브릿지 PR 상한(${Core.MAX_BRIDGE_PRS || 5}건) 초과`);
+        }
         if (chat.truncated) {
-          parts.push("일부 조회(100건 상한)");
+          parts.push("최신 구간 일부 조회");
         }
         if (chat.ignoredComments > 0) {
           parts.push(`비봉투 코멘트 ${chat.ignoredComments}건 제외`);
@@ -1114,31 +1117,105 @@
           }
         }
 
-        const bridgePrs = !prsError ? Core.findBridgePrs(openPrs) : [];
+        const bridgeInfo = !prsError
+          ? Core.findBridgePrsWithMeta(openPrs)
+          : { prs: [], truncated: false, totalMatched: 0 };
+        if (bridgeInfo.truncated) {
+          chatTruncated = true;
+        }
         if (prsError) {
           chatFetched = Boolean(snapshotJson);
           if (!chatError) {
             chatError = prsError;
           }
         } else {
-          for (const bpr of bridgePrs) {
+          for (const bpr of bridgeInfo.prs) {
             if (isStale()) {
               return;
             }
             try {
-              const commentsRes = await githubGetJson(
+              const firstRes = await githubGetJson(
                 parsedRepo.slug,
-                `issues/${bpr.number}/comments?per_page=100`,
+                `issues/${bpr.number}/comments?per_page=100&page=1`,
                 token,
                 signal
               );
               if (isStale()) {
                 return;
               }
-              const comments = Array.isArray(commentsRes.data) ? commentsRes.data : [];
-              if (Core.parseLinkHasNext(commentsRes.link)) {
-                chatTruncated = true;
+              let comments = Array.isArray(firstRes.data) ? firstRes.data : [];
+              const lastPage = Core.parseLinkPageNumber(firstRes.link, "last");
+              const hasNext = Core.parseLinkHasNext(firstRes.link);
+
+              if (lastPage && lastPage > 1) {
+                if (lastPage === 2) {
+                  if (isStale()) {
+                    return;
+                  }
+                  const page2Res = await githubGetJson(
+                    parsedRepo.slug,
+                    `issues/${bpr.number}/comments?per_page=100&page=2`,
+                    token,
+                    signal
+                  );
+                  if (isStale()) {
+                    return;
+                  }
+                  const page2 = Array.isArray(page2Res.data) ? page2Res.data : [];
+                  comments = comments.concat(page2);
+                } else {
+                  chatTruncated = true;
+                  const prevPage = lastPage - 1;
+                  if (isStale()) {
+                    return;
+                  }
+                  const prevRes = await githubGetJson(
+                    parsedRepo.slug,
+                    `issues/${bpr.number}/comments?per_page=100&page=${prevPage}`,
+                    token,
+                    signal
+                  );
+                  if (isStale()) {
+                    return;
+                  }
+                  const lastRes = await githubGetJson(
+                    parsedRepo.slug,
+                    `issues/${bpr.number}/comments?per_page=100&page=${lastPage}`,
+                    token,
+                    signal
+                  );
+                  if (isStale()) {
+                    return;
+                  }
+                  const prevComments = Array.isArray(prevRes.data) ? prevRes.data : [];
+                  const lastComments = Array.isArray(lastRes.data) ? lastRes.data : [];
+                  comments = prevComments.concat(lastComments);
+                }
+              } else if (hasNext) {
+                const maxPages = Core.MAX_CHAT_COMMENT_PAGES || 3;
+                let nextHasMore = true;
+                for (let page = 2; page <= maxPages && nextHasMore; page += 1) {
+                  if (isStale()) {
+                    return;
+                  }
+                  const pageRes = await githubGetJson(
+                    parsedRepo.slug,
+                    `issues/${bpr.number}/comments?per_page=100&page=${page}`,
+                    token,
+                    signal
+                  );
+                  if (isStale()) {
+                    return;
+                  }
+                  const pageData = Array.isArray(pageRes.data) ? pageRes.data : [];
+                  comments = comments.concat(pageData);
+                  nextHasMore = Core.parseLinkHasNext(pageRes.link);
+                }
+                if (nextHasMore) {
+                  chatTruncated = true;
+                }
               }
+
               const commentLeak = Core.findSensitiveLeak(
                 comments.map((c) => String((c && c.body) || "")).join("\n")
               );
@@ -1172,6 +1249,7 @@
           fetched: chatFetched,
           snapshotJson,
           bridgeFeeds,
+          bridgePrsTruncated: bridgeInfo.truncated,
           truncated: chatTruncated,
           error: chatError,
         });
@@ -1189,6 +1267,19 @@
           prsError,
           chat: chatModel,
         });
+
+        const modelLeak = Core.findModelSensitiveLeak(model);
+        if (modelLeak) {
+          clearAllDashboardDom();
+          setAuthExpanded(true);
+          syncAuthControls();
+          showBanner(
+            els.statusBanner,
+            `보안 차단: 파싱된 표시 데이터에서 민감 정보 패턴(${modelLeak})이 감지되어 화면 표시를 중단했습니다.`,
+            "error"
+          );
+          return;
+        }
 
         renderDashboard(model);
         showBanner(els.statusBanner, "", "");

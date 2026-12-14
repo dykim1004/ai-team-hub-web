@@ -266,4 +266,24 @@ test("DotRoom chat parser handles bridge envelopes, ignores non-envelopes, merge
   assert.equal(chat.messages[0].senderLabel, "방장");
   assert.equal(chat.messages[1].senderLabel, "dot");
   assert.equal(chat.messages[2].senderLabel, "Muse");
+
+  assert.equal(
+    Core.parseLinkPageNumber(
+      '<https://api.github.com/x?per_page=100&page=2>; rel="next", <https://api.github.com/x?per_page=100&page=4>; rel="last"',
+      "last"
+    ),
+    4
+  );
+  assert.equal(Core.parseLinkPageNumber("", "last"), null);
+
+  const sixBridgePrs = Array.from({ length: 6 }, (_, i) => ({
+    number: 20 + i,
+    title: `[브릿지] 방 ${i + 1}`,
+    head: { ref: `muse/dotroom-bridge-inbox-${i + 1}` },
+    html_url: `https://github.com/org/repo/pull/${20 + i}`,
+  }));
+  const bridgeMeta = Core.findBridgePrsWithMeta(sixBridgePrs);
+  assert.equal(bridgeMeta.prs.length, 5);
+  assert.equal(bridgeMeta.truncated, true);
+  assert.equal(bridgeMeta.totalMatched, 6);
 });

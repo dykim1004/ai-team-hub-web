@@ -422,6 +422,9 @@ function makeStandardFetch(opts = {}) {
       if (opts.chatCommentsErrorStatus) {
         return errorResponse(opts.chatCommentsErrorStatus);
       }
+      if (typeof opts.bridgeCommentsHandler === "function") {
+        return opts.bridgeCommentsHandler(url);
+      }
       return okResponse(
         opts.bridgeComments ?? [],
         opts.chatTruncated ? { Link: '<https://api.github.com/x?page=2>; rel="next"' } : {}
@@ -878,4 +881,159 @@ test("Chat tab renders DotRoom bridge PR + snapshot, filters in memory, blocks s
   assert.equal(domLeak.byId.get("dashboard-content").hidden, true);
   assert.equal(domLeak.byId.get("chat-messages").children.length, 0);
   assert.match(domLeak.byId.get("status-banner").textContent, /보안 차단/);
+});
+
+test("P1 regression: Unicode-escaped sensitive strings in snapshot body and envelope room are blocked after JSON.parse", async () => {
+  const bridgePr = {
+    number: 13,
+    title: "[브릿지] Muse 검증 방 메시지 중계 전용 PR",
+    head: { ref: "muse/dotroom-bridge-inbox" },
+    draft: false,
+    html_url: "https://github.com/org-a/repo-a/pull/13",
+  };
+  const escapedEmail = ["leak.user", "\\u0040", "example.invalid"].join("");
+
+  // 1. Snapshot body containing Unicode-escaped email
+  const domSnap = createFakeDom();
+  const snapRaw = `{"schema_version":1,"rooms":[{"id":"r1","name":"방","messages":[{"id":1,"from":"dot","body":"연락처 ${escapedEmail}","time":"2026-12-14T03:00:00Z"}]}]}`;
+  assert.equal(Core.findSensitiveLeak(snapRaw), null);
+  App.initDashboardApp({
+    doc: domSnap,
+    core: Core,
+    fetchFn: makeStandardFetch({ chatSnapshotRaw: snapRaw }).fn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+  });
+  domSnap.byId.get("token-input").value = "tok-snap-unicode";
+  domSnap.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(domSnap.byId.get("dashboard-content").hidden, true);
+  assert.equal(domSnap.byId.get("chat-messages").children.length, 0);
+  assert.match(domSnap.byId.get("status-banner").textContent, /보안 차단/);
+
+  // 2. Bridge envelope room containing Unicode-escaped email
+  const domEnv = createFakeDom();
+  const envComment = `<!-- dotroom:v1 {"id":"m1","room":"방 ${escapedEmail}","from":"dot"} -->\n정상 본문`;
+  assert.equal(Core.findSensitiveLeak(envComment), null);
+  App.initDashboardApp({
+    doc: domEnv,
+    core: Core,
+    fetchFn: makeStandardFetch({
+      openPrs: [...SAMPLE_OPEN_PRS, bridgePr],
+      bridgeComments: [{ id: 501, created_at: "2026-12-14T03:00:00Z", body: envComment }],
+    }).fn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+  });
+  domEnv.byId.get("token-input").value = "tok-env-unicode";
+  domEnv.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(domEnv.byId.get("dashboard-content").hidden, true);
+  assert.equal(domEnv.byId.get("chat-messages").children.length, 0);
+  assert.match(domEnv.byId.get("status-banner").textContent, /보안 차단/);
+});
+
+test("P2 regression: chat fetches latest comment pages beyond 100 and marks 5-PR bridge cap truncation", async () => {
+  const bridgePr = {
+    number: 13,
+    title: "[브릿지] Muse 검증 방 메시지 중계 전용 PR",
+    head: { ref: "muse/dotroom-bridge-inbox" },
+    draft: false,
+    html_url: "https://github.com/org-a/repo-a/pull/13",
+  };
+  const requestedPages = [];
+  const dom = createFakeDom();
+  App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn: makeStandardFetch({
+      openPrs: [...SAMPLE_OPEN_PRS, bridgePr],
+      bridgeCommentsHandler(url) {
+        const m = url.match(/[?&]page=(\d+)/);
+        const page = m ? Number(m[1]) : 1;
+        requestedPages.push(page);
+        if (page === 1) {
+          return okResponse(
+            [
+              {
+                id: 1,
+                created_at: "2026-12-14T00:01:00Z",
+                body: '<!-- dotroom:v1 {"id":"old-1","room":"Muse 검증","from":"dot"} -->\n오래된 1페이지 메시지',
+              },
+            ],
+            {
+              Link: '<https://api.github.com/x?per_page=100&page=2>; rel="next", <https://api.github.com/x?per_page=100&page=3>; rel="last"',
+            }
+          );
+        }
+        if (page === 2) {
+          return okResponse([
+            {
+              id: 101,
+              created_at: "2026-12-14T01:01:00Z",
+              body: '<!-- dotroom:v1 {"id":"mid-101","room":"Muse 검증","from":"muse"} -->\n101번째 이후 메시지',
+            },
+          ]);
+        }
+        return okResponse([
+          {
+            id: 205,
+            created_at: "2026-12-14T02:05:00Z",
+            body: '<!-- dotroom:v1 {"id":"latest-205","room":"Muse 검증","from":"pickle"} -->\n최신 3페이지 메시지',
+          },
+        ]);
+      },
+    }).fn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+  });
+
+  dom.byId.get("token-input").value = "tok-paged";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.deepEqual(requestedPages, [1, 2, 3]);
+  const chatText = dom.byId.get("chat-messages").collectText();
+  assert.match(chatText, /101번째 이후 메시지/);
+  assert.match(chatText, /최신 3페이지 메시지/);
+  assert.doesNotMatch(chatText, /오래된 1페이지 메시지/);
+  assert.equal(dom.byId.get("badge-chat").textContent, "2+");
+  assert.match(dom.byId.get("chat-meta").textContent, /최신 구간 일부 조회/);
+
+  // 6 open bridge PRs -> caps at 5 and marks truncation
+  const sixPrs = Array.from({ length: 6 }, (_, i) => ({
+    number: 30 + i,
+    title: `[브릿지] 방 ${i + 1}`,
+    head: { ref: `muse/dotroom-bridge-inbox-${i + 1}` },
+    draft: false,
+    html_url: `https://github.com/org-a/repo-a/pull/${30 + i}`,
+  }));
+  const fetchedPrComments = [];
+  const domCap = createFakeDom();
+  App.initDashboardApp({
+    doc: domCap,
+    core: Core,
+    fetchFn: makeStandardFetch({
+      openPrs: [...SAMPLE_OPEN_PRS, ...sixPrs],
+      bridgeCommentsHandler(url) {
+        fetchedPrComments.push(url);
+        return okResponse([
+          {
+            id: fetchedPrComments.length,
+            created_at: "2026-12-14T02:00:00Z",
+            body: `<!-- dotroom:v1 {"id":"c-${fetchedPrComments.length}","room":"방","from":"dot"} -->\n메시지 ${fetchedPrComments.length}`,
+          },
+        ]);
+      },
+    }).fn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+  });
+  domCap.byId.get("token-input").value = "tok-cap";
+  domCap.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.equal(fetchedPrComments.length, 5);
+  assert.equal(domCap.byId.get("badge-chat").textContent, "5+");
+  assert.match(domCap.byId.get("chat-meta").textContent, /브릿지 PR 상한\(5건\) 초과/);
 });
