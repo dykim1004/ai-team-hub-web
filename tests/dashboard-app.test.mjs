@@ -2854,3 +2854,65 @@ test("P2 regressions (PR #9): preserves 더보기 state & scroll position across
   assert.equal(chatMessagesEl.scrollTop, 1200);
   assert.equal(optObjs[3].disabled, true);
 });
+
+test("Compact 1-line command status strip: collapsed by default showing latest status/count, preserves open toggle across refresh, and resets on disconnect", async () => {
+  const dom = createStudioDom();
+  const posted = [];
+  const baseFetch = makeStandardFetch({}).fn;
+  const fetchFn = async (url, opts = {}) => {
+    if (url === "https://api.github.com/user") {
+      return okResponse({ id: 55501, login: "dykim1004" });
+    }
+    if (url.endsWith("/issues/27/comments") && opts.method === "POST") {
+      const body = JSON.parse(opts.body).body;
+      posted.push(body);
+      return okResponse({ id: 980 + posted.length, body });
+    }
+    if (url.includes("/issues/27/comments")) {
+      return okResponse([]);
+    }
+    return baseFetch(url, opts);
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+    win: { location: { search: "?tab=chat" }, addEventListener() {} },
+  });
+
+  dom.byId.get("token-input").value = "tok-compact-cmd";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 30));
+  dom.byId.get("control-pr-input").value = "27";
+  dom.byId.get("control-key-id-input").value = "k1";
+  assert.equal(await app.generateAndEnableControlKey(), true);
+
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  dom.byId.get("new-room-name").value = "약식 상태 방";
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 35));
+
+  const statusList = dom.byId.get("command-status-list");
+  assert.equal(statusList.hidden, false);
+  const detailsEl = statusList.children[0];
+  assert.equal(detailsEl.tagName, "DETAILS");
+  assert.equal(detailsEl.open, false); // Collapsed to 1 slim line by default!
+  const summaryEl = detailsEl.children[0];
+  assert.equal(summaryEl.tagName, "SUMMARY");
+  assert.match(summaryEl.collectText(), /접수됨 \(실행 대기\)/);
+  assert.match(summaryEl.collectText(), /약식 상태 방/);
+  assert.match(summaryEl.collectText(), /1건/);
+
+  // User opens details -> refresh preserves open state; disconnect resets to closed!
+  detailsEl.open = true;
+  detailsEl.dispatch("toggle");
+  await app.loadDashboard({ isAutoPoll: true });
+  assert.equal(statusList.children[0].open, true);
+
+  app.wipeTokenAndState("해제", false);
+  assert.equal(statusList.hidden, true);
+});

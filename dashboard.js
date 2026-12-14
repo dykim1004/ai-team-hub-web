@@ -191,6 +191,7 @@
     let expandedMessageKeys = new Set();
     let lastRenderedChatRoom = null;
     let forceScrollToBottom = false;
+    let cmdStatusExpanded = false;
     let pendingPollTimer = null;
     let pendingPollAttempts = 0;
     let pendingPollExhausted = false;
@@ -1068,17 +1069,46 @@
         return;
       }
       setVisible(els.commandStatusList, true);
-      const heading = el("div", "cmd-status-title", "최근 제어 명령 상태 (접수·실행 구분 표시)");
-      els.commandStatusList.appendChild(heading);
+
+      const activePending = recentCommands.find((c) =>
+        c && (c.status === "submitting" || c.status === "accepted" || c.status === "uncertain")
+      );
+      let latestCmd = activePending || recentCommands[0];
+      if (!activePending) {
+        for (const c of recentCommands) {
+          if (c && (c.ts || 0) > (latestCmd.ts || 0)) {
+            latestCmd = c;
+          }
+        }
+      }
+      const latestBadge = formatCommandStatusLabel(latestCmd.status);
+
+      const details = el("details", "kt-cmd-compact");
+      details.open = cmdStatusExpanded;
+      details.addEventListener("toggle", function () {
+        cmdStatusExpanded = Boolean(details.open);
+      });
+
+      const summary = el("summary", "kt-cmd-summary");
+      summary.appendChild(el("span", `badge ${latestBadge.cls}`, latestBadge.text));
+      const summaryParts = [latestCmd.summary || latestCmd.op || "최근 명령"];
+      if (hasPendingAutoPollWork() && pendingPollTimer !== null) {
+        summaryParts.push("자동 확인 중");
+      }
+      summary.appendChild(el("span", "kt-cmd-summary-text", summaryParts.join(" · ")));
+      summary.appendChild(el("span", "kt-cmd-count", `${recentCommands.length}건 ▾`));
+      details.appendChild(summary);
+
+      const body = el("div", "kt-cmd-body");
       if (hasPendingAutoPollWork()) {
         if (pendingPollTimer !== null) {
           const sec = Math.max(1, Math.round(pendingPollIntervalMs / 1000));
           const waitingLabel = hasPendingAcceptedCommands()
             ? `자동 상태 확인 중 (${sec}초 간격 · ${pendingPollAttempts}/${pendingPollMaxAttempts}회) — Muse VM 처리 완료 시 자동 반영됩니다.`
             : `새 회의방 스냅샷 반영 확인 중 (${sec}초 간격 · ${pendingPollAttempts}/${pendingPollMaxAttempts}회) — 반영 시 자동으로 입장합니다.`;
-          els.commandStatusList.appendChild(el("div", "muted", waitingLabel));
+          body.appendChild(el("div", "muted", waitingLabel));
         } else if (pendingPollExhausted) {
-          els.commandStatusList.appendChild(
+          body.appendChild(
             el(
               "div",
               "muted",
@@ -1092,7 +1122,7 @@
           controlState.type === "ecdsa-p256" &&
           !controlState.ackVerifyKey
         ) {
-          els.commandStatusList.appendChild(
+          body.appendChild(
             el(
               "div",
               "muted",
@@ -1115,16 +1145,19 @@
         row.appendChild(
           el("div", "cmd-status-detail", `${cmd.summary}${cmd.detail ? ` — ${cmd.detail}` : ""}`)
         );
-        els.commandStatusList.appendChild(row);
+        body.appendChild(row);
       }
+      details.appendChild(body);
+      els.commandStatusList.appendChild(details);
     }
 
     function upsertRecentCommand(entry) {
-      const idx = recentCommands.findIndex((c) => c.id === entry.id);
+      const stamped = Object.assign({ ts: nowFn() }, entry);
+      const idx = recentCommands.findIndex((c) => c.id === stamped.id);
       if (idx >= 0) {
-        recentCommands[idx] = Object.assign({}, recentCommands[idx], entry);
+        recentCommands[idx] = Object.assign({}, recentCommands[idx], stamped);
       } else {
-        recentCommands.unshift(entry);
+        recentCommands.unshift(stamped);
         if (recentCommands.length > MAX_RECENT_COMMANDS) {
           recentCommands = recentCommands.slice(0, MAX_RECENT_COMMANDS);
         }
@@ -1163,14 +1196,16 @@
             existing.status = ack.status || existing.status;
             existing.roomId = ack.roomId || existing.roomId;
             existing.detail = ack.summary || defaultDetail || existing.detail;
+            if (ack.ts) existing.ts = ack.ts;
           } else {
-            recentCommands.push({
+            recentCommands.unshift({
               id: ack.id,
               op: ack.op || "command",
               summary: ack.summary || ack.op || "제어 명령",
               status: ack.status || "executed",
               detail: defaultDetail,
               roomId: ack.roomId || null,
+              ts: ack.ts || 0,
             });
           }
           if (
@@ -1349,6 +1384,7 @@
       expandedMessageKeys.clear();
       lastRenderedChatRoom = null;
       forceScrollToBottom = false;
+      cmdStatusExpanded = false;
       stopPendingCommandPoll({ resetAttempts: true });
       currentModel = null;
       setVisible(els.dashboardContent, false);
