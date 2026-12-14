@@ -1049,6 +1049,7 @@ code {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
   background: var(--card-alt);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -1085,6 +1086,7 @@ code {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 
 @media (min-width: 900px) {
@@ -1095,11 +1097,13 @@ code {
   .chat-sidebar {
     position: sticky;
     top: 76px;
+    min-width: 0;
   }
 
   .chat-sidebar .room-pills {
     flex-direction: column;
-    overflow-x: visible;
+    min-width: 0;
+    overflow-x: hidden;
     padding: 0;
     margin-bottom: 0;
     gap: 6px;
@@ -1107,9 +1111,15 @@ code {
 
   .chat-sidebar .room-pill {
     width: 100%;
+    max-width: 100%;
+    min-width: 0;
     text-align: left;
     border-radius: 10px;
     justify-content: flex-start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    line-height: 1.35;
   }
 
   .chat-stream-box .chat-stream {

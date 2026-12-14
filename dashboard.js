@@ -793,7 +793,7 @@
         const missingPrPerm = Boolean(currentModel && currentModel.prs && !currentModel.prs.fetched);
         if (missingPrPerm) {
           els.chatControlPatNote.textContent =
-            "참고: 현재 PAT로 PR 조회가 안 됩니다(Pull requests 권한 미부여). 직접 방 생성·지시 전송을 쓰려면 Fine-grained PAT에 Pull requests: Read & Write 권한이 필요합니다.";
+            "참고: PR 조회 실패 — PAT 권한·네트워크·API 제한을 확인하세요. 직접 방 생성·토론 지시 전송에는 Fine-grained PAT의 Issues: Read and write, Pull requests: Read and write, Contents: Read-only 권한이 필요합니다.";
           setVisible(els.chatControlPatNote, true);
         } else {
           els.chatControlPatNote.textContent = "";
@@ -1000,9 +1000,10 @@
       const modeDesc = draft.isAi
         ? `AI 토론 (최대 ${draft.maxRounds}라운드 · 호출 ${draft.maxCalls}회 · 기본 시간 제한 10분 · Pickle 제외)`
         : "사용자 주도 (기본)";
+      const sigLabel = controlState.type === "ecdsa-p256" ? "ECDSA P-256" : "HMAC-SHA256";
       const sendDesc =
         controlState.enabled && controlState.pr
-          ? `제어 PR #${controlState.pr} HMAC-SHA256 서명 전송 (키 ${controlState.keyId})`
+          ? `제어 PR #${controlState.pr} ${sigLabel} 서명 전송 (키 ${controlState.keyId})`
           : "읽기 전용 (전송 전 제어 모드 켜기 또는 Discord 지시문 복사)";
       const targetDesc = draft.targets.map((t) => `@${t}`).join(", ");
       els.newRoomPreview.textContent =
@@ -1934,7 +1935,7 @@
         let msg = describeApiError(err);
         if (err && err.status === 403) {
           msg =
-            "권한 부족(403): 제어 PR 댓글 작성에는 Fine-grained PAT의 최소 쓰기 권한(Pull requests/Issues Write)이 필요합니다.";
+            "권한 부족(403): 제어 PR 댓글 작성에는 Fine-grained PAT에 Issues: Read and write, Pull requests: Read and write, Contents: Read-only 권한이 필요합니다.";
         }
         upsertRecentCommand({
           id,

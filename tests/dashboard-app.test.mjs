@@ -1933,10 +1933,13 @@ test("Friendly Chat Studio UX: always-visible control bar, 1-click keygen/copy s
   dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
   await new Promise((r) => setTimeout(r, 30));
 
-  // Control bar visible with PAT Pull requests permission tip + 1-click keygen button
+  // Control bar visible with PR fetch failure & Fine-grained PAT permission tip + 1-click keygen button
   assert.equal(dom.byId.get("chat-quick-keygen-btn").hidden, false);
   assert.equal(dom.byId.get("chat-control-pat-note").hidden, false);
-  assert.match(dom.byId.get("chat-control-pat-note").textContent, /Pull requests: Read & Write/);
+  assert.match(
+    dom.byId.get("chat-control-pat-note").textContent,
+    /PR 조회 실패.*권한·네트워크·API 제한.*Issues: Read and write.*Pull requests: Read and write/
+  );
 
   // Clicking '제어 설정 열기' expands auth section and opens control details accordion
   dom.byId.get("chat-open-control-btn").dispatch("click");
