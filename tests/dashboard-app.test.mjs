@@ -47,7 +47,6 @@ class FakeElement {
     this.tagName = tag.toUpperCase();
     this.id = id;
     this._doc = docRef;
-    this.className = "";
     this.classList = new FakeClassList();
     this.attributes = new Map();
     this.hidden = false;
@@ -59,6 +58,12 @@ class FakeElement {
     this.dataset = {};
     this.children = [];
     this.listeners = new Map();
+  }
+  get className() {
+    return Array.from(this.classList._set).join(" ");
+  }
+  set className(val) {
+    this.classList._set = new Set(String(val || "").split(/\s+/).filter(Boolean));
   }
   get firstChild() {
     return this.children[0] || null;
@@ -2532,4 +2537,320 @@ test("P2 regressions (PR #8): pagehide aborts in-flight auto-poll without resche
     await app.loadDashboard();
     assert.match(dom.byId.get("composer-room-label").textContent, /주제방: 기존방/);
   }
+});
+
+test("KakaoTalk / AI Messenger chatroom UI: owner vs agent bubbles, long message 더보기 toggle, ⋯ drawer, target select, Enter/Shift+Enter/IME guard, and auto room name from first message", async () => {
+  const dom = createStudioDom();
+  const chatMoreBtn = new FakeElement("button", "chat-more-btn");
+  const chatMoreDrawer = new FakeElement("div", "chat-more-drawer");
+  chatMoreDrawer.hidden = true;
+  chatMoreDrawer.classList.add("hidden");
+  const chatDrawerControlBtn = new FakeElement("button", "chat-drawer-control-btn");
+  const targetSelect = new FakeElement("select", "composer-target-select");
+  for (const val of ["all", "muse", "dot", "pickle"]) {
+    const opt = new FakeElement("option");
+    opt.value = val;
+    targetSelect.appendChild(opt);
+  }
+  targetSelect.value = "all";
+  for (const node of [chatMoreBtn, chatMoreDrawer, chatDrawerControlBtn, targetSelect]) {
+    dom.byId.set(node.id, node);
+  }
+
+  const longAgentText = "긴 AI 답변입니다. ".repeat(30);
+  const posted = [];
+  const baseFetch = makeStandardFetch({}).fn;
+  const fetchFn = async (url, opts = {}) => {
+    if (url === "https://api.github.com/user") {
+      return okResponse({ id: 55501, login: "dykim1004" });
+    }
+    if (url.endsWith("/issues/27/comments") && opts.method === "POST") {
+      const body = JSON.parse(opts.body).body;
+      posted.push(body);
+      return okResponse({ id: 950 + posted.length, body });
+    }
+    if (url.includes("/issues/27/comments")) {
+      return okResponse([]);
+    }
+    if (url.includes("contents/docs/ops/dotroom-feed.json")) {
+      const snap = {
+        schema_version: 1,
+        updated_at: "2026-12-14T23:00:00+09:00",
+        rooms_total: 1,
+        rooms_truncated: false,
+        rooms: [
+          {
+            id: "kakaoroom1234567",
+            name: "제품 기획 회의",
+            mode: "meeting",
+            meeting: { room: "kakaoroom1234567", mode: "user_led", status: "running", generation: 1, used_calls: 0, max_calls: 9 },
+            messages: [
+              { id: 1, from: "owner", body: "안건 정리해줘", time: "2026-12-14T13:50:00Z", turn: 1 },
+              { id: 2, from: "dot", body: longAgentText, time: "2026-12-14T13:51:00Z", turn: 2 },
+            ],
+          },
+        ],
+      };
+      return okResponse({ content: Buffer.from(JSON.stringify(snap), "utf8").toString("base64") });
+    }
+    return baseFetch(url, opts);
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+    win: { location: { search: "?tab=chat" }, addEventListener() {} },
+  });
+
+  dom.byId.get("token-input").value = "tok-kt";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 30));
+  dom.byId.get("control-pr-input").value = "27";
+  dom.byId.get("control-key-id-input").value = "k1";
+  assert.equal(await app.generateAndEnableControlKey(), true);
+
+  // Select room pill -> renders owner & agent bubbles + clamped long message with 더보기 toggle
+  const roomPill = dom.byId.get("chat-room-pills").children.find((b) => b.dataset && b.dataset.roomKey);
+  assert.ok(roomPill);
+  roomPill.dispatch("click");
+
+  const msgs = dom.byId.get("chat-messages").children;
+  const ownerRow = msgs.find((n) => n.classList.contains("is-owner"));
+  const agentRow = msgs.find((n) => n.classList.contains("is-agent"));
+  assert.ok(ownerRow);
+  assert.ok(agentRow);
+  assert.match(agentRow.collectText(), /DOT/);
+  assert.match(agentRow.collectText(), /기획·조사/);
+
+  // Find 더보기 button inside long agent bubble & toggle clamp
+  function findByClass(node, cls) {
+    if (node.classList && node.classList.contains(cls)) return node;
+    for (const ch of node.children || []) {
+      const hit = findByClass(ch, cls);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const moreBtn = findByClass(agentRow, "kt-more-btn");
+  const bodyEl = findByClass(agentRow, "chat-body");
+  assert.ok(moreBtn);
+  assert.equal(moreBtn.textContent, "더보기");
+  assert.equal(bodyEl.classList.contains("kt-body-clamped"), true);
+  moreBtn.dispatch("click");
+  assert.equal(bodyEl.classList.contains("kt-body-clamped"), false);
+  assert.equal(moreBtn.textContent, "접기");
+
+  // ⋯ button toggles drawer cleanly
+  assert.equal(chatMoreDrawer.hidden, true);
+  chatMoreBtn.dispatch("click");
+  assert.equal(chatMoreDrawer.hidden, false);
+  chatMoreBtn.dispatch("click");
+  assert.equal(chatMoreDrawer.hidden, true);
+
+  // Select @Muse in target dropdown; Shift+Enter and IME composing Enter must NOT send; plain Enter sends!
+  targetSelect.value = "muse";
+  targetSelect.dispatch("change");
+  dom.byId.get("composer-text").value = "모바일부터 정리하자";
+  dom.byId.get("composer-text").dispatch("keydown", { key: "Enter", shiftKey: true, preventDefault() {} });
+  dom.byId.get("composer-text").dispatch("keydown", { key: "Enter", isComposing: true, preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(posted.length, 0);
+
+  dom.byId.get("composer-text").dispatch("keydown", { key: "Enter", preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /"targets":\["muse"\]/);
+  assert.match(posted[0], /"text":"모바일부터 정리하자"/);
+
+  // New conversation with blank room name -> auto-derives room name from first message!
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  assert.equal(dom.byId.get("new-room-panel").hidden, false);
+  // Clicking room pill while new-room-panel is open closes new-room-panel and restores composer!
+  roomPill.dispatch("click");
+  assert.equal(dom.byId.get("new-room-panel").hidden, true);
+  assert.equal(dom.byId.get("meeting-composer").hidden, false);
+
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  dom.byId.get("new-room-name").value = "";
+  dom.byId.get("new-room-text").value = "첫 메시지로 자동 방 이름 만들기 테스트입니다";
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(posted.length, 2);
+  assert.match(posted[1], /"op":"create_topic_room"/);
+  assert.match(posted[1], /"name":"첫 메시지로 자동 방 이름 만들기 테스트입니"/);
+});
+
+test("P2 regressions (PR #9): preserves 더보기 state & scroll position across refresh, hides top bar after restore/copy while keeping drawer copy, and disables Pickle on HTMLCollection-like select", async () => {
+  const dom = createStudioDom();
+  const chatQuickDismissBtn = new FakeElement("button", "chat-quick-dismiss-btn");
+  const chatDrawerCopyPubkeyBtn = new FakeElement("button", "chat-drawer-copy-pubkey-btn");
+  const targetSelect = new FakeElement("select", "composer-target-select");
+  const optObjs = ["all", "muse", "dot", "pickle"].map((val) => {
+    const o = new FakeElement("option");
+    o.value = val;
+    return o;
+  });
+  // Simulate real browser HTMLCollection (array-like, NOT Array.isArray!)
+  targetSelect.options = {
+    0: optObjs[0],
+    1: optObjs[1],
+    2: optObjs[2],
+    3: optObjs[3],
+    length: 4,
+    [Symbol.iterator]: () => optObjs[Symbol.iterator](),
+  };
+  targetSelect.value = "all";
+  for (const node of [chatQuickDismissBtn, chatDrawerCopyPubkeyBtn, targetSelect]) {
+    dom.byId.set(node.id, node);
+  }
+
+  // Simulate scrollable chat stream
+  const chatMessagesEl = dom.byId.get("chat-messages");
+  chatMessagesEl.scrollHeight = 1200;
+  chatMessagesEl.clientHeight = 400;
+  chatMessagesEl.scrollTop = 0;
+
+  const copied = [];
+  const kp = await globalThis.crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign", "verify"]
+  );
+  const pubSpki = Buffer.from(await globalThis.crypto.subtle.exportKey("spki", kp.publicKey)).toString("base64url");
+  let storedRecord = {
+    type: "ecdsa-p256",
+    repoSlug: "org-a/repo-a",
+    pr: 27,
+    keyId: "k1",
+    authorId: 55501,
+    cryptoKey: kp.privateKey,
+    publicKeySpki: pubSpki,
+    ackPublicKeySpki: null,
+  };
+  const fakeKeyStore = {
+    async load() {
+      return storedRecord;
+    },
+    async save(rec) {
+      storedRecord = rec;
+    },
+  };
+
+  const longText = "자동 확인 중에도 펼쳐서 계속 읽을 수 있어야 하는 긴 메시지입니다. ".repeat(15);
+  const baseFetch = makeStandardFetch({}).fn;
+  const fetchFn = async (url, opts = {}) => {
+    if (url === "https://api.github.com/user") {
+      return okResponse({ id: 55501, login: "dykim1004" });
+    }
+    if (url.includes("/issues/27/comments")) {
+      return okResponse([]);
+    }
+    if (url.includes("contents/docs/ops/dotroom-feed.json")) {
+      const snap = {
+        schema_version: 1,
+        updated_at: "2026-12-14T23:10:00+09:00",
+        rooms_total: 2,
+        rooms_truncated: false,
+        rooms: [
+          {
+            id: "scrollroom123456",
+            name: "긴 답변 읽기 방",
+            mode: "meeting",
+            meeting: { room: "scrollroom123456", mode: "user_led", status: "running", generation: 1, used_calls: 0, max_calls: 9 },
+            messages: [
+              { id: 101, from: "muse", body: longText, time: "2026-12-14T14:00:00Z", turn: 1 },
+            ],
+          },
+          {
+            id: "aidiscuss1234567",
+            name: "AI 토론 방",
+            mode: "meeting",
+            meeting: { room: "aidiscuss1234567", mode: "ai_discussion", status: "running", generation: 1, used_calls: 0, max_calls: 6 },
+            messages: [],
+          },
+        ],
+      };
+      return okResponse({ content: Buffer.from(JSON.stringify(snap), "utf8").toString("base64") });
+    }
+    return baseFetch(url, opts);
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage: createFakeStorage(),
+    keyStore: fakeKeyStore,
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+    clipboard: { writeText: async (t) => copied.push(t) },
+    win: { location: { search: "?tab=chat" }, addEventListener() {} },
+  });
+
+  // 1) Restored saved device key MUST hide top control bar, while drawer public-key copy remains accessible!
+  dom.byId.get("token-input").value = "tok-p9";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 35));
+
+  assert.equal(app.getControlState().enabled, true);
+  assert.equal(dom.byId.get("chat-control-bar").classList.contains("kt-hidden-bar"), true);
+  assert.equal(chatDrawerCopyPubkeyBtn.hidden, false);
+  chatDrawerCopyPubkeyBtn.dispatch("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(copied.length, 1);
+  assert.match(copied[0], /@Muse 대시보드 기기 공개키 등록해줘/);
+
+  // 2) Fresh key generation shows top bar until dismissed/copied, then hides it while keeping drawer copy!
+  dom.byId.get("control-pr-input").value = "27";
+  dom.byId.get("control-key-id-input").value = "k1";
+  assert.equal(await app.generateAndEnableControlKey(), true);
+  assert.equal(dom.byId.get("chat-control-bar").classList.contains("kt-hidden-bar"), false);
+  assert.equal(chatQuickDismissBtn.hidden, false);
+  chatQuickDismissBtn.dispatch("click");
+  assert.equal(dom.byId.get("chat-control-bar").classList.contains("kt-hidden-bar"), true);
+  assert.equal(chatDrawerCopyPubkeyBtn.hidden, false);
+
+  // 3) Expand 더보기 & scroll up to read -> re-refresh same room MUST keep expanded & preserve scrollTop!
+  const pills = dom.byId.get("chat-room-pills").children;
+  const scrollRoomPill = pills.find((b) => b.collectText().includes("긴 답변 읽기 방"));
+  const aiRoomPill = pills.find((b) => b.collectText().includes("AI 토론 방"));
+  assert.ok(scrollRoomPill);
+  assert.ok(aiRoomPill);
+
+  scrollRoomPill.dispatch("click");
+  assert.equal(chatMessagesEl.scrollTop, 1200); // Room switch scrolls to bottom
+
+  function findByClass(node, cls) {
+    if (node.classList && node.classList.contains(cls)) return node;
+    for (const ch of node.children || []) {
+      const hit = findByClass(ch, cls);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const moreBtn1 = findByClass(chatMessagesEl, "kt-more-btn");
+  assert.ok(moreBtn1);
+  moreBtn1.dispatch("click");
+  assert.equal(moreBtn1.textContent, "접기");
+
+  // User scrolls up to position 250 to read
+  chatMessagesEl.scrollTop = 250;
+  await app.loadDashboard({ isAutoPoll: true });
+
+  // After refresh on same room: expanded state AND scrollTop=250 MUST be preserved!
+  const moreBtn2 = findByClass(chatMessagesEl, "kt-more-btn");
+  const bodyEl2 = findByClass(chatMessagesEl, "chat-body");
+  assert.ok(moreBtn2);
+  assert.equal(moreBtn2.textContent, "접기");
+  assert.equal(bodyEl2.classList.contains("kt-body-clamped"), false);
+  assert.equal(chatMessagesEl.scrollTop, 250);
+
+  // 4) Switching to ai_discussion room scrolls to bottom AND disables Pickle option even on non-Array HTMLCollection!
+  aiRoomPill.dispatch("click");
+  assert.equal(chatMessagesEl.scrollTop, 1200);
+  assert.equal(optObjs[3].disabled, true);
 });
