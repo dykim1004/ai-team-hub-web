@@ -1668,19 +1668,68 @@ body.light .kt-time-side {
 
 .kt-inline-feedback {
   margin: 0;
-  font-size: 0.8rem;
-  padding: 6px 10px;
+  font-size: 0.78rem;
+  padding: 5px 10px;
 }
 
 .kt-inline-status {
   margin: 0;
-  padding: 8px 10px;
-  background: rgba(18, 21, 27, 0.88);
-  border-radius: 10px;
+  padding: 0;
+  background: transparent;
+  border: 0;
 }
 
-body.light .kt-inline-status {
-  background: rgba(255, 255, 255, 0.9);
+.kt-cmd-compact {
+  background: rgba(18, 21, 27, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 10px;
+  padding: 5px 10px;
+  font-size: 0.78rem;
+}
+
+body.light .kt-cmd-compact {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+.kt-cmd-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+
+.kt-cmd-summary::-webkit-details-marker {
+  display: none;
+}
+
+.kt-cmd-summary-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.kt-cmd-count {
+  color: var(--muted);
+  font-size: 0.74rem;
+  flex-shrink: 0;
+}
+
+.kt-cmd-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.25);
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 /* Bottom Docked 1-Line Pill Composer */
