@@ -629,7 +629,7 @@
 
   function parseDotRoomFeedSnapshot(snapshotJson) {
     if (!snapshotJson || typeof snapshotJson !== "object" || Array.isArray(snapshotJson)) {
-      return { rooms: [], messages: [], updatedAt: null };
+      return { rooms: [], messages: [], updatedAt: null, roomsTotal: 0, roomsTruncated: false };
     }
     const rooms = [];
     const messages = [];
@@ -684,10 +684,16 @@
         });
       }
     }
+    const roomsTotal = Number.isSafeInteger(snapshotJson.rooms_total)
+      ? snapshotJson.rooms_total
+      : rooms.length;
+    const roomsTruncated = Boolean(snapshotJson.rooms_truncated || roomsTotal > rooms.length);
     return {
       rooms,
       messages,
       updatedAt: snapshotJson.updated_at ? String(snapshotJson.updated_at) : null,
+      roomsTotal,
+      roomsTruncated,
     };
   }
 
@@ -739,9 +745,11 @@
       fetched: Boolean(opts.fetched !== false),
       hasSnapshot: Boolean(opts.snapshotJson),
       snapshotUpdatedAt: snap.updatedAt,
+      snapshotRoomsTotal: snap.roomsTotal,
+      snapshotRoomsTruncated: snap.roomsTruncated,
       bridgePrCount: (opts.bridgeFeeds || []).length,
       bridgePrsTruncated: Boolean(opts.bridgePrsTruncated),
-      truncated: Boolean(opts.truncated || opts.bridgePrsTruncated),
+      truncated: Boolean(opts.truncated || opts.bridgePrsTruncated || snap.roomsTruncated),
       error: opts.error || null,
       ignoredComments,
       rooms: Array.from(roomMap.values()),

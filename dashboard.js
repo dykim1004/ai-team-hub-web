@@ -835,7 +835,11 @@
 
       if (els.chatRoomSelect) {
         clearChildren(els.chatRoomSelect);
-        const allOpt = el("option", "", `전체 방 (${chat.rooms.length})`);
+        const roomCountSuffix =
+          chat.snapshotRoomsTruncated && chat.snapshotRoomsTotal
+            ? ` / 전체 ${chat.snapshotRoomsTotal}`
+            : "";
+        const allOpt = el("option", "", `전체 방 (${chat.rooms.length}${roomCountSuffix})`);
         allOpt.value = "all";
         els.chatRoomSelect.appendChild(allOpt);
         const validKeys = new Set(["all"]);
@@ -875,6 +879,11 @@
         ];
         if (chat.bridgePrsTruncated) {
           parts.push(`브릿지 PR 상한(${Core.MAX_BRIDGE_PRS || 5}건) 초과`);
+        }
+        if (chat.snapshotRoomsTruncated) {
+          parts.push(
+            `스냅샷 방 상한 초과(전체 ${chat.snapshotRoomsTotal || chat.rooms.length}개 중 일부 조회)`
+          );
         }
         if (chat.truncated) {
           parts.push("최신 구간 일부 조회");

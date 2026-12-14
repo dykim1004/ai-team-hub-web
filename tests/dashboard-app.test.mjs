@@ -1129,4 +1129,33 @@ test("Meeting room display: renders signed bridge comments, meeting status/minut
   assert.equal(domLeak.byId.get("dashboard-content").hidden, true);
   assert.equal(domLeak.byId.get("chat-messages").children.length, 0);
   assert.match(domLeak.byId.get("status-banner").textContent, /보안 차단/);
+
+  // P2 regression: bulk meeting snapshot rooms_truncated=true surfaces total rooms and partial indicator
+  const truncSnap = {
+    schema_version: 1,
+    updated_at: "2026-12-14T06:20:00Z",
+    rooms_total: 21,
+    rooms_truncated: true,
+    rooms: Array.from({ length: 20 }, (_, i) => ({
+      id: `mtg-r-${i + 1}`,
+      name: `주제방 ${i + 1}`,
+      mode: "meeting",
+      messages: i === 0 ? [{ id: 1, from: "owner", body: "첫 주제방", time: "2026-12-14T06:15:00Z", turn: 1 }] : [],
+    })),
+  };
+  const domTrunc = createFakeDom();
+  App.initDashboardApp({
+    doc: domTrunc,
+    core: Core,
+    fetchFn: makeStandardFetch({ chatSnapshotRaw: JSON.stringify(truncSnap) }).fn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+  });
+  domTrunc.byId.get("token-input").value = "tok-room-trunc";
+  domTrunc.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+
+  assert.equal(domTrunc.byId.get("badge-chat").textContent, "1+");
+  assert.match(domTrunc.byId.get("chat-meta").textContent, /스냅샷 방 상한 초과\(전체 21개 중 일부 조회\)/);
+  assert.match(domTrunc.byId.get("chat-room-select").children[0].textContent, /전체 방 \(20 \/ 전체 21\)/);
 });

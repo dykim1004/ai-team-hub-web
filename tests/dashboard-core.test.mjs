@@ -341,9 +341,29 @@ test("DotRoom signed envelope header stripping and meeting room snapshot/minutes
   };
   const snap = Core.parseDotRoomFeedSnapshot(meetingSnap);
   assert.equal(snap.rooms.length, 1);
+  assert.equal(snap.roomsTotal, 1);
+  assert.equal(snap.roomsTruncated, false);
   assert.equal(snap.rooms[0].source, "DotRoom 공동 회의실");
   assert.equal(snap.rooms[0].meeting.mode, "ai_discussion");
   assert.equal(snap.rooms[0].meeting.usedCalls, 3);
   assert.equal(snap.rooms[0].minutes.decisions.length, 1);
   assert.equal(snap.rooms[0].minutes.proposals.length, 1);
+
+  const truncChat = Core.buildChatModel({
+    snapshotJson: {
+      schema_version: 1,
+      updated_at: "2026-12-14T06:20:00Z",
+      rooms_total: 21,
+      rooms_truncated: true,
+      rooms: Array.from({ length: 20 }, (_, i) => ({
+        id: `mtg-room-${i + 1}`,
+        name: `주제방 ${i + 1}`,
+        mode: "meeting",
+        messages: [],
+      })),
+    },
+  });
+  assert.equal(truncChat.snapshotRoomsTotal, 21);
+  assert.equal(truncChat.snapshotRoomsTruncated, true);
+  assert.equal(truncChat.truncated, true);
 });
