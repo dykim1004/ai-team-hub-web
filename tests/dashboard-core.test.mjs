@@ -201,3 +201,89 @@ test("buildDashboardModel parses tables, splits PR #1, marks truncation, and sum
   assert.equal(Core.parseLinkHasNext('<https://api.github.com/x?page=2>; rel="next"'), true);
   assert.equal(Core.parseLinkHasNext('<https://api.github.com/x?page=1>; rel="prev"'), false);
 });
+
+test("DotRoom chat parser handles bridge envelopes, ignores non-envelopes, merges snapshots, and orders chronologically", () => {
+  const bridgePrs = Core.findBridgePrs([
+    { number: 1, title: "[DO NOT MERGE] Dot 수신함", head: { ref: "dot-trigger" }, html_url: "https://github.com/org/repo/pull/1" },
+    { number: 13, title: "[브릿지] Muse 검증 방 메시지 중계 전용 PR", head: { ref: "muse/dotroom-bridge-inbox" }, html_url: "https://github.com/org/repo/pull/13" },
+    { number: 16, title: "[DotRoom 1.1.1] 일반 PR", head: { ref: "chatgpt/dotroom-long-polling-1.1.1" }, html_url: "https://github.com/org/repo/pull/16" },
+  ]);
+  assert.equal(bridgePrs.length, 1);
+  assert.equal(bridgePrs[0].number, 13);
+
+  const validComment = {
+    id: 1001,
+    created_at: "2026-12-13T09:58:36Z",
+    html_url: "https://github.com/org/repo/pull/13#issuecomment-1001",
+    body: '<!-- dotroom:v1 {"id":"msg-1","room":"Muse 검증","from":"dot","to":["muse"],"turn":1,"origin":"agent"} -->\n[dot] 브릿지 테스트 메시지입니다.',
+  };
+  const plainComment = {
+    id: 1002,
+    created_at: "2026-12-13T09:59:00Z",
+    html_url: "https://github.com/org/repo/pull/13#issuecomment-1002",
+    body: "봉투 없는 일반 코멘트는 무시되어야 합니다.",
+  };
+  const badJsonComment = {
+    id: 1003,
+    created_at: "2026-12-13T09:59:10Z",
+    body: "<!-- dotroom:v1 {not-json} -->\n깨진 봉투",
+  };
+
+  const parsed = Core.parseDotRoomEnvelopeComment(validComment, bridgePrs[0]);
+  assert.equal(parsed.senderKey, "dot");
+  assert.equal(parsed.senderLabel, "dot");
+  assert.equal(parsed.body, "브릿지 테스트 메시지입니다.");
+  assert.equal(parsed.turn, 1);
+  assert.equal(Core.parseDotRoomEnvelopeComment(plainComment, bridgePrs[0]), null);
+  assert.equal(Core.parseDotRoomEnvelopeComment(badJsonComment, bridgePrs[0]), null);
+
+  const chat = Core.buildChatModel({
+    fetched: true,
+    snapshotJson: {
+      schema_version: 1,
+      updated_at: "2026-12-14T03:00:00Z",
+      rooms: [
+        {
+          id: "direct-1",
+          name: "운영 직접 방",
+          mode: "direct",
+          messages: [
+            { id: 2, from: "muse", body: "Muse 답변", time: "2026-12-13T10:05:00Z", turn: 1 },
+            { id: 1, from: "owner", body: "방장 질문", time: "2026-12-13T09:50:00Z", turn: 1 },
+          ],
+        },
+      ],
+    },
+    bridgeFeeds: [{ pr: bridgePrs[0], comments: [validComment, plainComment, badJsonComment] }],
+    truncated: true,
+    error: null,
+  });
+
+  assert.equal(chat.rooms.length, 2);
+  assert.equal(chat.messages.length, 3);
+  assert.equal(chat.ignoredComments, 2);
+  assert.equal(chat.truncated, true);
+  assert.equal(chat.messages[0].senderLabel, "방장");
+  assert.equal(chat.messages[1].senderLabel, "dot");
+  assert.equal(chat.messages[2].senderLabel, "Muse");
+
+  assert.equal(
+    Core.parseLinkPageNumber(
+      '<https://api.github.com/x?per_page=100&page=2>; rel="next", <https://api.github.com/x?per_page=100&page=4>; rel="last"',
+      "last"
+    ),
+    4
+  );
+  assert.equal(Core.parseLinkPageNumber("", "last"), null);
+
+  const sixBridgePrs = Array.from({ length: 6 }, (_, i) => ({
+    number: 20 + i,
+    title: `[브릿지] 방 ${i + 1}`,
+    head: { ref: `muse/dotroom-bridge-inbox-${i + 1}` },
+    html_url: `https://github.com/org/repo/pull/${20 + i}`,
+  }));
+  const bridgeMeta = Core.findBridgePrsWithMeta(sixBridgePrs);
+  assert.equal(bridgeMeta.prs.length, 5);
+  assert.equal(bridgeMeta.truncated, true);
+  assert.equal(bridgeMeta.totalMatched, 6);
+});
