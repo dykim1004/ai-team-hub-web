@@ -1164,6 +1164,12 @@ function createStudioDom() {
   const doc = createFakeDom();
   const studioIds = [
     ["control-mode-badge", "span"],
+    ["chat-control-bar", "div"],
+    ["chat-control-summary", "div"],
+    ["chat-control-pat-note", "div"],
+    ["chat-quick-keygen-btn", "button"],
+    ["chat-quick-copy-pubkey-btn", "button"],
+    ["chat-open-control-btn", "button"],
     ["control-auth-details", "details"],
     ["control-pr-input", "input"],
     ["control-key-id-input", "input"],
@@ -1897,4 +1903,67 @@ test("Asymmetric ECDSA P-256 device key: zero-secret auto-generation, public-key
   assert.equal(app.getControlState().enabled, false);
   assert.equal(app.getControlState().hasSavedDeviceKey, false);
   assert.match(dom.byId.get("status-banner").textContent, /영구 삭제/);
+});
+
+test("Friendly Chat Studio UX: always-visible control bar, 1-click keygen/copy shortcut, PR permission tip, and mutually exclusive new-room/composer panels", async () => {
+  const dom = createStudioDom();
+  const storage = createFakeStorage();
+  const copied = [];
+
+  // Simulate PAT without Pull requests permission (like PR 미조회)
+  const baseFetch = makeStandardFetch({ prsErrorStatus: 403 }).fn;
+  const fetchFn = async (url, opts = {}) => {
+    if (url === "https://api.github.com/user") {
+      return okResponse({ id: 55501, login: "dykim1004" });
+    }
+    return baseFetch(url, opts);
+  };
+
+  App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage,
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+    clipboard: { writeText: async (t) => copied.push(t) },
+  });
+
+  dom.byId.get("token-input").value = "tok-readonly-contents";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Control bar visible with PR fetch failure & Fine-grained PAT permission tip + 1-click keygen button
+  assert.equal(dom.byId.get("chat-quick-keygen-btn").hidden, false);
+  assert.equal(dom.byId.get("chat-control-pat-note").hidden, false);
+  assert.match(
+    dom.byId.get("chat-control-pat-note").textContent,
+    /PR 조회 실패.*권한·네트워크·API 제한.*Issues: Read and write.*Pull requests: Read and write/
+  );
+
+  // Clicking '제어 설정 열기' expands auth section and opens control details accordion
+  dom.byId.get("chat-open-control-btn").dispatch("click");
+  assert.equal(dom.byId.get("auth-section").hidden, false);
+  assert.equal(dom.byId.get("control-auth-details").open, true);
+
+  // Clicking '+ 새 회의방 만들기' hides meeting-composer so two forms never stack
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  assert.equal(dom.byId.get("new-room-panel").hidden, false);
+  assert.equal(dom.byId.get("meeting-composer").hidden, true);
+  dom.byId.get("new-room-close-btn").dispatch("click");
+  assert.equal(dom.byId.get("new-room-panel").hidden, true);
+  assert.equal(dom.byId.get("meeting-composer").hidden, false);
+
+  // 1-click keygen right inside chat tab enables Control Mode & reveals inline public-key copy button
+  dom.byId.get("control-pr-input").value = "27";
+  dom.byId.get("chat-quick-keygen-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(dom.byId.get("chat-quick-keygen-btn").hidden, true);
+  assert.equal(dom.byId.get("chat-quick-copy-pubkey-btn").hidden, false);
+  assert.match(dom.byId.get("chat-control-summary").textContent, /제어 모드 활성 · PR #27/);
+
+  dom.byId.get("chat-quick-copy-pubkey-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(copied.length, 1);
+  assert.match(copied[0], /@Muse 대시보드 기기 공개키 등록해줘/);
 });
