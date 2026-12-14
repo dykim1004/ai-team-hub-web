@@ -1967,3 +1967,279 @@ test("Friendly Chat Studio UX: always-visible control bar, 1-click keygen/copy s
   assert.equal(copied.length, 1);
   assert.match(copied[0], /@Muse 대시보드 기기 공개키 등록해줘/);
 });
+
+test("Bounded pending-command auto-refresh: polls while accepted, verifies ack on arrival and stops, preserves open settings panel, caps attempts, and cancels on disconnect", async () => {
+  const { sign: nodeSign, generateKeyPairSync } = await import("node:crypto");
+  const dom = createStudioDom();
+  const storage = createFakeStorage();
+  const serverAckKp = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const serverAckPubSpki = serverAckKp.publicKey
+    .export({ format: "der", type: "spki" })
+    .toString("base64url");
+
+  let controlComments = [];
+  let scheduled = [];
+  let nextTimerId = 1;
+  const fakeSetTimeout = (fn, ms) => {
+    const id = nextTimerId++;
+    scheduled.push({ id, fn, ms, cleared: false });
+    return id;
+  };
+  const fakeClearTimeout = (id) => {
+    const item = scheduled.find((t) => t.id === id);
+    if (item) item.cleared = true;
+  };
+
+  let fetchCount = 0;
+  const baseFetch = makeStandardFetch({}).fn;
+  const fetchFn = async (url, opts = {}) => {
+    fetchCount += 1;
+    if (url === "https://api.github.com/user") {
+      return okResponse({ id: 55501, login: "dykim1004" });
+    }
+    if (url.endsWith("/issues/27/comments") && opts.method === "POST") {
+      const body = JSON.parse(opts.body).body;
+      controlComments.push({ id: 500 + controlComments.length, body });
+      return okResponse({ id: 500 + controlComments.length, body });
+    }
+    if (url.includes("/issues/27/comments")) {
+      return okResponse(controlComments.slice());
+    }
+    return baseFetch(url, opts);
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage,
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+    setTimeoutFn: fakeSetTimeout,
+    clearTimeoutFn: fakeClearTimeout,
+    pendingPollIntervalMs: 15000,
+    pendingPollMaxAttempts: 2,
+    nowFn: () => 1797255000000,
+  });
+
+  // Connect and enable asymmetric P-256 key (WITHOUT server ack pubkey initially)
+  dom.byId.get("token-input").value = "tok-autopoll";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 30));
+
+  dom.byId.get("control-pr-input").value = "27";
+  dom.byId.get("control-key-id-input").value = "k1";
+  assert.equal(await app.generateAndEnableControlKey(), true);
+  assert.equal(dom.byId.get("enable-control-btn").textContent, "서버 검증 공개키 저장");
+
+  // Submit new room -> starts bounded auto-polling & shows missing ack pubkey hint
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  dom.byId.get("new-room-name").value = "주제방: 자동갱신";
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(app.isPendingAutoPollActive(), true);
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].ms, 15000);
+  const statusTxt1 = dom.byId.get("command-status-list").collectText();
+  assert.match(statusTxt1, /자동 상태 확인 중/);
+  assert.match(statusTxt1, /서버 결과 검증 공개키가 미입력/);
+
+  const cmdId = app.getRecentCommands()[0].id;
+
+  // User opens auth/control settings while auto-poll fires -> panel must stay open!
+  dom.byId.get("chat-open-control-btn").dispatch("click");
+  assert.equal(dom.byId.get("auth-section").hidden, false);
+
+  // Fire poll #1 (still no ack yet) -> schedules poll #2 and preserves open settings panel
+  scheduled[0].fn();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(dom.byId.get("auth-section").hidden, false);
+  assert.equal(app.isPendingAutoPollActive(), true);
+  assert.equal(scheduled.length, 2);
+
+  // Fire poll #2 (maxAttempts=2 reached, still no ack) -> stops cleanly with exhausted notice!
+  scheduled[1].fn();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(app.isPendingAutoPollActive(), false);
+  assert.match(dom.byId.get("command-status-list").collectText(), /자동 상태 확인 종료/);
+
+  // Now server posts signed executed ack, and user saves server ack pubkey -> triggers immediate refresh & flips to 실행 완료!
+  const ackTs = 1797255005000;
+  const ackInput = Core.buildAckSigningInput({
+    repo: "org-a/repo-a",
+    pr: 27,
+    keyId: "ack-1",
+    id: cmdId,
+    op: "create_topic_room",
+    status: "executed",
+    roomId: "room1234567890ab",
+    summary: "주제방 생성 완료",
+    ts: ackTs,
+  });
+  const ackSig = nodeSign("sha256", Buffer.from(ackInput, "utf8"), {
+    key: serverAckKp.privateKey,
+    dsaEncoding: "ieee-p1363",
+  }).toString("base64url");
+  controlComments.push({
+    id: 600,
+    body: `<!-- dotroom:cmd-ack:v1 {"id":"${cmdId}","keyId":"ack-1","op":"create_topic_room","roomId":"room1234567890ab","sig":"${ackSig}","status":"executed","summary":"주제방 생성 완료","ts":${ackTs},"v":1} -->\n[제어 결과] executed`,
+  });
+
+  dom.byId.get("control-ack-pubkey-input").value = serverAckPubSpki;
+  assert.equal(await app.enableControlMode(), true);
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(app.isPendingAutoPollActive(), false);
+  assert.match(dom.byId.get("command-status-list").collectText(), /실행 완료/);
+
+  // Submit another command then disconnect -> active timer is cleared and stale callback causes zero extra fetches!
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  dom.byId.get("new-room-name").value = "주제방: 해제테스트";
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(app.isPendingAutoPollActive(), true);
+  const lastTimer = scheduled[scheduled.length - 1];
+  app.wipeTokenAndState("연결 해제", false);
+  assert.equal(app.isPendingAutoPollActive(), false);
+  assert.equal(lastTimer.cleared, true);
+  const fetchesAfterDisconnect = fetchCount;
+  lastTimer.fn();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fetchCount, fetchesAfterDisconnect);
+});
+
+test("One-cue UX shortcuts: ?tab=chat direct entry, pre-filled server ack pubkey auto-load on restore, Enter/Ctrl+Enter submit, and auto-selecting newly created room", async () => {
+  const { sign: nodeSign, generateKeyPairSync } = await import("node:crypto");
+  const dom = createStudioDom();
+  const storage = createFakeStorage();
+  const serverAckKp = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const serverAckPubSpki = serverAckKp.publicKey
+    .export({ format: "der", type: "spki" })
+    .toString("base64url");
+
+  // Simulate dashboard.html pre-filled server ack public key (no user copy-paste!)
+  dom.byId.get("control-ack-pubkey-input").value = serverAckPubSpki;
+
+  // Simulate already-saved IndexedDB ECDSA P-256 key WITHOUT ackPublicKeySpki saved inside record
+  const kp = await globalThis.crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign", "verify"]
+  );
+  const pubSpki = Buffer.from(await globalThis.crypto.subtle.exportKey("spki", kp.publicKey)).toString("base64url");
+  const fakeKeyStore = {
+    async load() {
+      return {
+        type: "ecdsa-p256",
+        repoSlug: "org-a/repo-a",
+        pr: 27,
+        keyId: "k1",
+        authorId: 55501,
+        cryptoKey: kp.privateKey,
+        publicKeySpki: pubSpki,
+        ackPublicKeySpki: null,
+      };
+    },
+  };
+
+  let controlComments = [];
+  let posted = [];
+  let createdRoomVisible = false;
+  const baseFetch = makeStandardFetch({}).fn;
+  const fetchFn = async (url, opts = {}) => {
+    if (url === "https://api.github.com/user") {
+      return okResponse({ id: 55501, login: "dykim1004" });
+    }
+    if (url.endsWith("/issues/27/comments") && opts.method === "POST") {
+      const body = JSON.parse(opts.body).body;
+      posted.push(body);
+      controlComments.push({ id: 700 + posted.length, body });
+      return okResponse({ id: 700 + posted.length, body });
+    }
+    if (url.includes("/issues/27/comments")) {
+      return okResponse(controlComments.slice());
+    }
+    if (url.includes("contents/docs/ops/dotroom-feed.json") && createdRoomVisible) {
+      const snap = {
+        schema_version: 1,
+        updated_at: "2026-12-14T22:30:00+09:00",
+        rooms_total: 1,
+        rooms_truncated: false,
+        rooms: [
+          {
+            id: "newroom123456789",
+            name: "주제방: 원큐테스트",
+            mode: "meeting",
+            meeting: { room: "newroom123456789", mode: "user_led", status: "running", generation: 1, used_calls: 0, max_calls: 9 },
+            messages: [],
+          },
+        ],
+      };
+      return okResponse({ content: Buffer.from(JSON.stringify(snap), "utf8").toString("base64") });
+    }
+    return baseFetch(url, opts);
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage,
+    keyStore: fakeKeyStore,
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+    win: { location: { search: "?tab=chat" }, addEventListener() {} },
+    nowFn: () => 1797256000000,
+  });
+
+  // Connect PAT -> immediately opens Chat tab AND auto-loads pre-filled server ack pubkey!
+  dom.byId.get("token-input").value = "tok-onecue";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 35));
+
+  assert.equal(app.getActiveTab(), "chat");
+  assert.equal(app.getControlState().enabled, true);
+  assert.equal(app.getControlState().hasAckVerifyKey, true);
+
+  // Press Enter in new-room-name -> submits immediately!
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  dom.byId.get("new-room-name").value = "주제방: 원큐테스트";
+  dom.byId.get("new-room-name").dispatch("keydown", { key: "Enter", preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(posted.length, 1);
+  const cmdId = app.getRecentCommands()[0].id;
+
+  // Server executes & posts signed ack + feed update -> refresh auto-selects newly created room!
+  createdRoomVisible = true;
+  const ackTs = 1797256005000;
+  const ackInput = Core.buildAckSigningInput({
+    repo: "org-a/repo-a",
+    pr: 27,
+    keyId: "ack-1",
+    id: cmdId,
+    op: "create_topic_room",
+    status: "executed",
+    roomId: "newroom123456789",
+    summary: "주제방 생성 완료",
+    ts: ackTs,
+  });
+  const ackSig = nodeSign("sha256", Buffer.from(ackInput, "utf8"), {
+    key: serverAckKp.privateKey,
+    dsaEncoding: "ieee-p1363",
+  }).toString("base64url");
+  controlComments.push({
+    id: 800,
+    body: `<!-- dotroom:cmd-ack:v1 {"id":"${cmdId}","keyId":"ack-1","op":"create_topic_room","roomId":"newroom123456789","sig":"${ackSig}","status":"executed","summary":"주제방 생성 완료","ts":${ackTs},"v":1} -->\n[제어 결과] executed`,
+  });
+
+  await app.loadDashboard();
+  assert.match(dom.byId.get("composer-room-label").textContent, /주제방: 원큐테스트/);
+
+  // Ctrl+Enter in composer-text sends meeting_post immediately to auto-selected room!
+  dom.byId.get("composer-text").value = "원큐 첫 안건입니다.";
+  dom.byId.get("composer-text").dispatch("keydown", { key: "Enter", ctrlKey: true, preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(posted.length, 2);
+  assert.match(posted[1], /"op":"meeting_post"/);
+  assert.match(posted[1], /"room":"newroom123456789"/);
+});
