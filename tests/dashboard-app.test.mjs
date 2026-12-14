@@ -1104,7 +1104,7 @@ test("Meeting room display: renders signed bridge comments, meeting status/minut
   assert.doesNotMatch(chatText, /서명됨/);
   assert.match(chatText, /서명된 피클 보고/);
   assert.match(chatText, /회의 현황/);
-  assert.match(chatText, /일부 비결정 회의록이 생략되었습니다 \(전체 56건/);
+  assert.match(chatText, /일부 회의록이 생략되었습니다 \(전체 56건, 최신 확정 결정 우선 표시\)/);
   assert.match(chatText, /방장 확정 결정 \[승인\]/);
   assert.match(chatText, /AI 제안 \[제안\]/);
   assert.match(chatText, /호출 2\/9/);

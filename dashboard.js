@@ -927,7 +927,7 @@
             el(
               "div",
               "chat-time",
-              `참고: 일부 비결정 회의록이 생략되었습니다${r.minutesTotal ? ` (전체 ${r.minutesTotal}건, 확정 결정은 우선 표시)` : ""}.`
+              `참고: 일부 회의록이 생략되었습니다${r.minutesTotal ? ` (전체 ${r.minutesTotal}건, 최신 확정 결정 우선 표시)` : " (최신 확정 결정 우선 표시)"}.`
             )
           );
         }
