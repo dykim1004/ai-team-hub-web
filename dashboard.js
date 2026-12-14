@@ -123,6 +123,7 @@
         nowFn: function () {
           return Date.now();
         },
+        win: root,
       });
     }
   }
@@ -133,6 +134,8 @@
   const SESSION_REPO_KEY = "ai_team_hub_repo_session";
   const TAB_ORDER = ["overview", "tasks", "prs", "agents", "chat"];
   const MAX_RECENT_COMMANDS = 20;
+  const DEFAULT_PENDING_POLL_INTERVAL_MS = 15000;
+  const DEFAULT_PENDING_POLL_MAX_ATTEMPTS = 24;
 
   function initDashboardApp(options) {
     const doc = options.doc;
@@ -149,6 +152,27 @@
         : null;
     const clipboard = options.clipboard || null;
     const nowFn = typeof options.nowFn === "function" ? options.nowFn : () => Date.now();
+    const setTimeoutFn =
+      options.setTimeoutFn !== undefined
+        ? options.setTimeoutFn
+        : typeof setTimeout === "function"
+        ? setTimeout
+        : null;
+    const clearTimeoutFn =
+      options.clearTimeoutFn !== undefined
+        ? options.clearTimeoutFn
+        : typeof clearTimeout === "function"
+        ? clearTimeout
+        : null;
+    const pendingPollIntervalMs =
+      typeof options.pendingPollIntervalMs === "number" && options.pendingPollIntervalMs >= 10
+        ? options.pendingPollIntervalMs
+        : DEFAULT_PENDING_POLL_INTERVAL_MS;
+    const pendingPollMaxAttempts =
+      Number.isSafeInteger(options.pendingPollMaxAttempts) && options.pendingPollMaxAttempts > 0
+        ? options.pendingPollMaxAttempts
+        : DEFAULT_PENDING_POLL_MAX_ATTEMPTS;
+    const winObj = options.win || null;
 
     if (!doc || !Core) {
       return null;
@@ -163,6 +187,12 @@
     let commandSubmitInFlight = false;
     let pendingSubmission = null;
     let pendingOneTimeGeneratedSecret = "";
+    let pendingPollTimer = null;
+    let pendingPollAttempts = 0;
+    let pendingPollExhausted = false;
+    let pendingPollGeneration = 0;
+    let pendingAutoSelectRoomId = null;
+    let pageHidden = false;
     let hasSavedDeviceKey = false;
     let userManuallyDisabledControl = false;
     let deleteFailedSuppressAutoRestore = false;
@@ -182,7 +212,18 @@
     let newRoomTargets = new Set(["all"]);
     let composerTargets = new Set(["all"]);
     let currentModel = null;
-    let activeTab = "overview";
+    let initialTab = "overview";
+    if (winObj && winObj.location && typeof winObj.location.search === "string") {
+      try {
+        const requestedTab = new URLSearchParams(winObj.location.search).get("tab");
+        if (requestedTab && TAB_ORDER.includes(requestedTab)) {
+          initialTab = requestedTab;
+        }
+      } catch (_) {
+        // Ignore invalid URL query strings.
+      }
+    }
+    let activeTab = initialTab;
     let taskFilter = "all";
     let prFilter = "all";
     let chatRoomFilter = "all";
@@ -319,6 +360,9 @@
       chatMessages: doc.getElementById("chat-messages"),
       chatEmpty: doc.getElementById("chat-empty"),
     };
+    const defaultAckPublicKeySpki = String(
+      (els.controlAckPubkeyInput && els.controlAckPubkeyInput.value) || ""
+    ).trim();
 
     const taskFilterBtns =
       doc.querySelectorAll ? Array.from(doc.querySelectorAll("[data-task-filter]")) : [];
@@ -771,6 +815,12 @@
       }
       setVisible(els.disableControlBtn, controlState.enabled);
       setVisible(els.deleteSavedKeyBtn, hasSavedDeviceKey);
+      if (els.enableControlBtn) {
+        els.enableControlBtn.textContent =
+          controlState.enabled && controlState.type === "ecdsa-p256"
+            ? "서버 검증 공개키 저장"
+            : "입력한 키/설정으로 켜기";
+      }
       if (els.chatControlBar) {
         els.chatControlBar.classList.toggle("mode-active", controlState.enabled);
         els.chatControlBar.classList.toggle("mode-readonly", !controlState.enabled);
@@ -846,7 +896,93 @@
       syncCommandButtonsDisabled();
     }
 
+    function hasPendingAcceptedCommands() {
+      return recentCommands.some((c) => c && c.status === "accepted");
+    }
+
+    function hasPendingAutoPollWork() {
+      return hasPendingAcceptedCommands() || Boolean(pendingAutoSelectRoomId);
+    }
+
+    function stopPendingCommandPoll(opts) {
+      pendingPollGeneration += 1;
+      if (pendingPollTimer !== null && clearTimeoutFn) {
+        try {
+          clearTimeoutFn(pendingPollTimer);
+        } catch (_) {
+          // Ignore timer clear errors.
+        }
+      }
+      pendingPollTimer = null;
+      if (opts && opts.resetAttempts) {
+        pendingPollAttempts = 0;
+        pendingPollExhausted = false;
+      }
+      if (opts && opts.exhausted) {
+        pendingPollExhausted = true;
+      }
+    }
+
+    function schedulePendingCommandPollIfNeeded(opts) {
+      if (opts && opts.resetAttempts) {
+        pendingPollAttempts = 0;
+        pendingPollExhausted = false;
+      }
+      const pending = hasPendingAutoPollWork();
+      if (
+        pageHidden ||
+        !setTimeoutFn ||
+        !getActiveToken() ||
+        !controlState.enabled ||
+        !controlState.pr ||
+        !pending
+      ) {
+        stopPendingCommandPoll({ resetAttempts: !pending });
+        renderCommandStatusList();
+        return false;
+      }
+      if (pendingPollAttempts >= pendingPollMaxAttempts) {
+        stopPendingCommandPoll({ exhausted: true });
+        renderCommandStatusList();
+        return false;
+      }
+      if (pendingPollTimer !== null) {
+        renderCommandStatusList();
+        return true;
+      }
+      const myPollGen = pendingPollGeneration;
+      const myReqGen = activeRequestGeneration;
+      const timer = setTimeoutFn(function () {
+        pendingPollTimer = null;
+        if (pageHidden || myPollGen !== pendingPollGeneration || myReqGen !== activeRequestGeneration) {
+          return;
+        }
+        if (!getActiveToken() || !controlState.enabled || !controlState.pr || !hasPendingAutoPollWork()) {
+          stopPendingCommandPoll({ resetAttempts: !hasPendingAutoPollWork() });
+          renderCommandStatusList();
+          return;
+        }
+        if (activeAbortController) {
+          return;
+        }
+        if (commandSubmitInFlight) {
+          schedulePendingCommandPollIfNeeded();
+          return;
+        }
+        pendingPollAttempts += 1;
+        loadDashboard({ isAutoPoll: true });
+      }, pendingPollIntervalMs);
+      if (timer && typeof timer.unref === "function") {
+        timer.unref();
+      }
+      pendingPollTimer = timer;
+      renderCommandStatusList();
+      return true;
+    }
+
     function disableControlMode(opts) {
+      pendingAutoSelectRoomId = null;
+      stopPendingCommandPoll({ resetAttempts: true });
       abortInFlightCommands();
       clearOneTimeGeneratedSecret();
       if (!(opts && opts.silent)) {
@@ -871,7 +1007,7 @@
         if (els.controlPrInput) els.controlPrInput.value = "27";
         if (els.controlKeyIdInput) els.controlKeyIdInput.value = "k1";
         if (els.controlAuthorIdInput) els.controlAuthorIdInput.value = "";
-        if (els.controlAckPubkeyInput) els.controlAckPubkeyInput.value = "";
+        if (els.controlAckPubkeyInput) els.controlAckPubkeyInput.value = defaultAckPublicKeySpki;
       }
       syncControlModeUi();
       if (!(opts && opts.silent)) {
@@ -910,6 +1046,37 @@
       setVisible(els.commandStatusList, true);
       const heading = el("div", "cmd-status-title", "최근 제어 명령 상태 (접수·실행 구분 표시)");
       els.commandStatusList.appendChild(heading);
+      if (hasPendingAutoPollWork()) {
+        if (pendingPollTimer !== null) {
+          const sec = Math.max(1, Math.round(pendingPollIntervalMs / 1000));
+          const waitingLabel = hasPendingAcceptedCommands()
+            ? `자동 상태 확인 중 (${sec}초 간격 · ${pendingPollAttempts}/${pendingPollMaxAttempts}회) — Muse VM 처리 완료 시 자동 반영됩니다.`
+            : `새 회의방 스냅샷 반영 확인 중 (${sec}초 간격 · ${pendingPollAttempts}/${pendingPollMaxAttempts}회) — 반영 시 자동으로 입장합니다.`;
+          els.commandStatusList.appendChild(el("div", "muted", waitingLabel));
+        } else if (pendingPollExhausted) {
+          els.commandStatusList.appendChild(
+            el(
+              "div",
+              "muted",
+              "자동 상태 확인 종료 — Muse VM 처리 후 상단 '새로고침'으로 다시 확인할 수 있습니다."
+            )
+          );
+        }
+        if (
+          hasPendingAcceptedCommands() &&
+          controlState.enabled &&
+          controlState.type === "ecdsa-p256" &&
+          !controlState.ackVerifyKey
+        ) {
+          els.commandStatusList.appendChild(
+            el(
+              "div",
+              "muted",
+              "참고: 서버 결과 검증 공개키가 미입력 상태입니다. '제어 설정 열기'에 Muse 공개키를 1회 저장하면 실행 완료 배지가 자동 검증됩니다."
+            )
+          );
+        }
+      }
       for (const cmd of recentCommands) {
         const row = el("div", "cmd-status-item");
         const badgeInfo = formatCommandStatusLabel(cmd.status);
@@ -941,33 +1108,62 @@
       renderCommandStatusList();
     }
 
+    function tryAutoSelectPendingRoom() {
+      if (
+        !pendingAutoSelectRoomId ||
+        !currentModel ||
+        !currentModel.chat ||
+        !Array.isArray(currentModel.chat.rooms)
+      ) {
+        return false;
+      }
+      const createdRoom = currentModel.chat.rooms.find((r) => r && r.id === pendingAutoSelectRoomId);
+      if (createdRoom && createdRoom.key) {
+        pendingAutoSelectRoomId = null;
+        selectChatRoom(createdRoom.key, { fromAutoSelect: true });
+        return true;
+      }
+      return false;
+    }
+
     function mergeControlAcks(acks) {
-      if (!Array.isArray(acks) || acks.length === 0) return;
-      for (const ack of acks) {
-        const existing = recentCommands.find((c) => c.id === ack.id);
-        const defaultDetail =
-          ack.status === "executed_feed_failed"
-            ? "Muse VM 명령 실행은 완료됐으나 스냅샷 뷰어 갱신에 실패했습니다."
-            : ack.summary || "";
-        if (existing) {
-          existing.status = ack.status || existing.status;
-          existing.roomId = ack.roomId || existing.roomId;
-          existing.detail = ack.summary || defaultDetail || existing.detail;
-        } else {
-          recentCommands.push({
-            id: ack.id,
-            op: ack.op || "command",
-            summary: ack.summary || ack.op || "제어 명령",
-            status: ack.status || "executed",
-            detail: defaultDetail,
-            roomId: ack.roomId || null,
-          });
+      if (Array.isArray(acks) && acks.length > 0) {
+        for (const ack of acks) {
+          const existing = recentCommands.find((c) => c.id === ack.id);
+          const wasPending = Boolean(existing && existing.status === "accepted");
+          const defaultDetail =
+            ack.status === "executed_feed_failed"
+              ? "Muse VM 명령 실행은 완료됐으나 스냅샷 뷰어 갱신에 실패했습니다."
+              : ack.summary || "";
+          if (existing) {
+            existing.status = ack.status || existing.status;
+            existing.roomId = ack.roomId || existing.roomId;
+            existing.detail = ack.summary || defaultDetail || existing.detail;
+          } else {
+            recentCommands.push({
+              id: ack.id,
+              op: ack.op || "command",
+              summary: ack.summary || ack.op || "제어 명령",
+              status: ack.status || "executed",
+              detail: defaultDetail,
+              roomId: ack.roomId || null,
+            });
+          }
+          if (
+            wasPending &&
+            ack.op === "create_topic_room" &&
+            ack.status === "executed" &&
+            ack.roomId
+          ) {
+            pendingAutoSelectRoomId = String(ack.roomId);
+          }
         }
+        if (recentCommands.length > MAX_RECENT_COMMANDS) {
+          recentCommands = recentCommands.slice(0, MAX_RECENT_COMMANDS);
+        }
+        renderCommandStatusList();
       }
-      if (recentCommands.length > MAX_RECENT_COMMANDS) {
-        recentCommands = recentCommands.slice(0, MAX_RECENT_COMMANDS);
-      }
-      renderCommandStatusList();
+      tryAutoSelectPendingRoom();
     }
 
     function getNewRoomDraft() {
@@ -1097,6 +1293,8 @@
     }
 
     function clearAllDashboardDom() {
+      pendingAutoSelectRoomId = null;
+      stopPendingCommandPoll({ resetAttempts: true });
       currentModel = null;
       setVisible(els.dashboardContent, false);
       clearChildren(els.decisionsList);
@@ -1140,7 +1338,7 @@
         if (btn.setAttribute) btn.setAttribute("aria-pressed", isAll ? "true" : "false");
       }
       resetStudioForms();
-      setActiveTab("overview");
+      setActiveTab(initialTab);
     }
 
     function abortInFlightRequests() {
@@ -1475,10 +1673,14 @@
           showBanner(
             els.statusBanner,
             rawAckPub
-              ? "서버 결과 검증 공개키를 저장했습니다. 새로고침 시 서명된 실행 결과를 검증 표시합니다."
+              ? "서버 결과 검증 공개키를 저장했습니다. 최신 서명 실행 결과를 확인합니다."
               : "서버 결과 검증 공개키를 비웠습니다.",
             ""
           );
+          renderCommandStatusList();
+          if (rawAckPub && getActiveToken() && !activeAbortController) {
+            loadDashboard({ preserveAuthExpanded: true });
+          }
           return true;
         } catch (err) {
           showBanner(els.statusBanner, (err && err.message) || "공개키 형식을 확인하세요.", "error");
@@ -1548,10 +1750,13 @@
           syncControlModeUi();
           return false;
         }
+        const effectiveAckPubkey = String(
+          saved.ackPublicKeySpki || defaultAckPublicKeySpki || ""
+        ).trim();
         let ackVerifyKey = null;
-        if (saved.ackPublicKeySpki) {
+        if (effectiveAckPubkey) {
           try {
-            ackVerifyKey = await importP256PublicKey(saved.ackPublicKeySpki);
+            ackVerifyKey = await importP256PublicKey(effectiveAckPubkey);
             if (cmdGen !== commandGeneration) return false;
           } catch (_) {
             ackVerifyKey = null;
@@ -1572,14 +1777,14 @@
           cryptoKey: saved.cryptoKey,
           publicKeySpki: saved.publicKeySpki || null,
           ackVerifyKey,
-          ackPublicKeySpki: saved.ackPublicKeySpki || null,
+          ackPublicKeySpki: ackVerifyKey ? effectiveAckPubkey : null,
           persisted: true,
         };
         if (els.controlPrInput) els.controlPrInput.value = String(saved.pr);
         if (els.controlKeyIdInput) els.controlKeyIdInput.value = saved.keyId;
         if (els.controlAuthorIdInput) els.controlAuthorIdInput.value = String(saved.authorId);
-        if (els.controlAckPubkeyInput && saved.ackPublicKeySpki) {
-          els.controlAckPubkeyInput.value = saved.ackPublicKeySpki;
+        if (els.controlAckPubkeyInput && effectiveAckPubkey) {
+          els.controlAckPubkeyInput.value = effectiveAckPubkey;
         }
         if (savedType === "ecdsa-p256" && saved.publicKeySpki) {
           pendingOneTimeGeneratedSecret =
@@ -1631,7 +1836,7 @@
       if (els.controlPrInput) els.controlPrInput.value = "27";
       if (els.controlKeyIdInput) els.controlKeyIdInput.value = "k1";
       if (els.controlAuthorIdInput) els.controlAuthorIdInput.value = "";
-      if (els.controlAckPubkeyInput) els.controlAckPubkeyInput.value = "";
+      if (els.controlAckPubkeyInput) els.controlAckPubkeyInput.value = defaultAckPublicKeySpki;
       syncControlModeUi();
       showBanner(
         els.statusBanner,
@@ -1878,8 +2083,9 @@
           detail: `GitHub 제어 PR #${controlState.pr} 등록 · Muse VM 실행 대기`,
           roomId: args && args.room ? String(args.room) : null,
         });
+        schedulePendingCommandPollIfNeeded({ resetAttempts: true });
         showCommandFeedback(
-          `접수됨 (${id}): GitHub 제어 PR #${controlState.pr}에 서명 명령을 등록했습니다. 아직 실행 완료가 아니며, Muse VM 실행 후 새로고침으로 상태를 확인하세요.`,
+          `접수됨 (${id}): GitHub 제어 PR #${controlState.pr}에 서명 명령을 등록했습니다. 아직 실행 완료가 아니며, Muse VM 처리 시 자동으로 상태를 갱신합니다.`,
           ""
         );
         return { ok: true, id };
@@ -1907,8 +2113,9 @@
               detail: `GitHub 제어 PR #${controlState.pr} 원격 접수 확인 · Muse VM 실행 대기`,
               roomId: args && args.room ? String(args.room) : null,
             });
+            schedulePendingCommandPollIfNeeded({ resetAttempts: true });
             showCommandFeedback(
-              `접수됨 (${id}): 응답은 유실됐으나 GitHub 제어 PR #${controlState.pr} 원격 접수를 확인했습니다. 중복 전송하지 않고 실행 결과를 대기합니다.`,
+              `접수됨 (${id}): 응답은 유실됐으나 GitHub 제어 PR #${controlState.pr} 원격 접수를 확인했습니다. 중복 전송하지 않고 실행 결과를 자동 확인합니다.`,
               ""
             );
             return { ok: true, id, remoteConfirmed: true };
@@ -2352,13 +2559,20 @@
       return `${yyyy}-${mm}-${dd} ${hh}:${mi} KST`;
     }
 
-    function selectChatRoom(roomKey) {
+    function selectChatRoom(roomKey, opts) {
+      if (!(opts && opts.fromAutoSelect)) {
+        pendingAutoSelectRoomId = null;
+      }
       chatRoomFilter = roomKey || "all";
       if (els.chatRoomSelect) {
         els.chatRoomSelect.value = chatRoomFilter;
       }
       if (currentModel) {
         renderChatPanel(currentModel);
+      }
+      if (!(opts && opts.fromAutoSelect) && !hasPendingAutoPollWork()) {
+        stopPendingCommandPoll({ resetAttempts: true });
+        renderCommandStatusList();
       }
     }
 
@@ -2595,7 +2809,7 @@
       setVisible(els.chatEmpty, filtered.length === 0 && meetingRooms.length === 0);
     }
 
-    function renderDashboard(model) {
+    function renderDashboard(model, opts) {
       currentModel = model;
       els.metaLine.textContent = `갱신: ${model.fetchedAtLabel} · ${model.repoSlug} @ ${model.headSha} · ${model.poolSummary}`;
       updateTabBadges(model);
@@ -2605,13 +2819,20 @@
       renderAgentsPanel(model);
       renderChatPanel(model);
       setVisible(els.dashboardContent, true);
-      setAuthExpanded(false);
+      if (!(opts && opts.preserveAuthExpanded)) {
+        setAuthExpanded(false);
+      }
       setActiveTab(activeTab);
       syncAuthControls();
       syncControlModeUi();
     }
 
-    async function loadDashboard() {
+    async function loadDashboard(opts) {
+      if (pageHidden) {
+        return;
+      }
+      const isAutoPoll = Boolean(opts && opts.isAutoPoll);
+      const preserveAuthExpanded = Boolean(isAutoPoll || (opts && opts.preserveAuthExpanded));
       const token = getActiveToken();
       const parsedRepo = Core.parseRepoSlug(currentRepoSlug);
       if (!parsedRepo) {
@@ -2624,6 +2845,9 @@
         return;
       }
 
+      if (!isAutoPoll) {
+        stopPendingCommandPoll({ resetAttempts: true });
+      }
       abortInFlightRequests();
       const reqGen = activeRequestGeneration;
       const controller = AbortControllerCtor ? new AbortControllerCtor() : null;
@@ -2631,14 +2855,16 @@
       activeAbortController = controller;
 
       function isStale() {
-        return reqGen !== activeRequestGeneration || Boolean(signal && signal.aborted);
+        return pageHidden || reqGen !== activeRequestGeneration || Boolean(signal && signal.aborted);
       }
 
       syncAuthControls();
       els.connectBtn.disabled = true;
       els.refreshBtn.disabled = true;
-      showBanner(els.statusBanner, "Private 저장소에서 최신 대시보드 데이터를 불러오는 중...", "");
-      showBanner(els.scopeBanner, "", "");
+      if (!isAutoPoll) {
+        showBanner(els.statusBanner, "Private 저장소에서 최신 대시보드 데이터를 불러오는 중...", "");
+        showBanner(els.scopeBanner, "", "");
+      }
 
       try {
         if (!controlState.enabled && !userManuallyDisabledControl && keyStore) {
@@ -3024,7 +3250,7 @@
           return;
         }
 
-        renderDashboard(model);
+        renderDashboard(model, { preserveAuthExpanded });
         if (remoteCommandIds.size > 0) {
           for (const cmd of recentCommands) {
             if (cmd.status === "uncertain" && remoteCommandIds.has(cmd.id)) {
@@ -3042,7 +3268,10 @@
           renderCommandStatusList();
         }
         mergeControlAcks(controlAcks);
-        showBanner(els.statusBanner, "", "");
+        schedulePendingCommandPollIfNeeded();
+        if (!isAutoPoll) {
+          showBanner(els.statusBanner, "", "");
+        }
       } catch (err) {
         if (isStale()) {
           return;
@@ -3156,10 +3385,7 @@
 
     if (els.chatRoomSelect) {
       els.chatRoomSelect.addEventListener("change", function () {
-        chatRoomFilter = els.chatRoomSelect.value || "all";
-        if (currentModel) {
-          renderChatPanel(currentModel);
-        }
+        selectChatRoom(els.chatRoomSelect.value || "all");
       });
     }
 
@@ -3291,6 +3517,51 @@
         const draft = getNewRoomDraft();
         toggleTargetSelection(newRoomTargets, btn.dataset && btn.dataset.target, draft.isAi);
         updateNewRoomPreview();
+      });
+    }
+
+    if (els.newRoomName) {
+      els.newRoomName.addEventListener("keydown", function (ev) {
+        if (ev && ev.key === "Enter" && !ev.isComposing) {
+          if (ev.preventDefault) ev.preventDefault();
+          if (els.newRoomSubmitBtn && !els.newRoomSubmitBtn.disabled) {
+            if (typeof els.newRoomSubmitBtn.click === "function") {
+              els.newRoomSubmitBtn.click();
+            } else if (typeof els.newRoomSubmitBtn.dispatch === "function") {
+              els.newRoomSubmitBtn.dispatch("click");
+            }
+          }
+        }
+      });
+    }
+
+    if (els.newRoomText) {
+      els.newRoomText.addEventListener("keydown", function (ev) {
+        if (ev && ev.key === "Enter" && (ev.ctrlKey || ev.metaKey) && !ev.isComposing) {
+          if (ev.preventDefault) ev.preventDefault();
+          if (els.newRoomSubmitBtn && !els.newRoomSubmitBtn.disabled) {
+            if (typeof els.newRoomSubmitBtn.click === "function") {
+              els.newRoomSubmitBtn.click();
+            } else if (typeof els.newRoomSubmitBtn.dispatch === "function") {
+              els.newRoomSubmitBtn.dispatch("click");
+            }
+          }
+        }
+      });
+    }
+
+    if (els.composerText) {
+      els.composerText.addEventListener("keydown", function (ev) {
+        if (ev && ev.key === "Enter" && (ev.ctrlKey || ev.metaKey) && !ev.isComposing) {
+          if (ev.preventDefault) ev.preventDefault();
+          if (els.composerSendBtn && !els.composerSendBtn.disabled) {
+            if (typeof els.composerSendBtn.click === "function") {
+              els.composerSendBtn.click();
+            } else if (typeof els.composerSendBtn.dispatch === "function") {
+              els.composerSendBtn.dispatch("click");
+            }
+          }
+        }
       });
     }
 
@@ -3580,6 +3851,28 @@
       }
     }
 
+    if (winObj && typeof winObj.addEventListener === "function") {
+      winObj.addEventListener("pagehide", function () {
+        pageHidden = true;
+        stopPendingCommandPoll();
+        abortInFlightRequests();
+        abortInFlightCommands();
+        els.connectBtn.disabled = false;
+        els.refreshBtn.disabled = false;
+        syncAuthControls();
+      });
+      winObj.addEventListener("pageshow", function () {
+        pageHidden = false;
+        if (!activeAbortController) {
+          els.connectBtn.disabled = false;
+          els.refreshBtn.disabled = false;
+        }
+        syncAuthControls();
+        syncCommandButtonsDisabled();
+        schedulePendingCommandPollIfNeeded();
+      });
+    }
+
     return {
       loadDashboard,
       wipeTokenAndState,
@@ -3592,6 +3885,7 @@
       tryRestoreSavedDeviceKey,
       deleteSavedDeviceKey,
       disableControlMode,
+      isPendingAutoPollActive: () => pendingPollTimer !== null,
       getControlState: () => ({
         enabled: controlState.enabled,
         type: controlState.type,

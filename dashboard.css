@@ -1089,6 +1089,26 @@ code {
   min-width: 0;
 }
 
+.studio-advanced {
+  margin-top: 8px;
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+}
+
+.studio-advanced > summary {
+  cursor: pointer;
+  font-size: 0.83rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.studio-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 @media (min-width: 900px) {
   .chat-studio-layout {
     grid-template-columns: 248px minmax(0, 1fr);
