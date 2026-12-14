@@ -135,6 +135,19 @@
             <span class="tab-label">예산</span>
             <span class="tab-badge" id="badge-agents">0</span>
           </button>
+          <button
+            id="tab-chat"
+            class="tab-btn"
+            type="button"
+            role="tab"
+            data-tab="chat"
+            aria-selected="false"
+            aria-controls="panel-chat"
+            tabindex="-1"
+          >
+            <span class="tab-label">채팅방</span>
+            <span class="tab-badge" id="badge-chat">0</span>
+          </button>
         </div>
       </nav>
 
@@ -279,6 +292,40 @@
           <div id="agents-pool-meta" class="notice"></div>
           <div class="agent-grid" id="agent-grid"></div>
           <p id="agents-empty-filter" class="empty hidden">선택한 예산 상태에 해당하는 에이전트가 없습니다.</p>
+        </section>
+      </div>
+
+      <!-- Tab 5: DotRoom Chat Viewer -->
+      <div id="panel-chat" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-chat" tabindex="-1" hidden>
+        <section>
+          <div class="section-head">
+            <h2 id="chat-heading" tabindex="-1">DotRoom 채팅방 보기 (읽기 전용)</h2>
+            <div class="toolbar">
+              <select id="chat-room-select" aria-label="채팅방 선택">
+                <option value="all">전체 방</option>
+              </select>
+              <select id="chat-sender-filter" aria-label="발신자 필터">
+                <option value="all">전체 발신자</option>
+                <option value="owner">방장</option>
+                <option value="dot">dot</option>
+                <option value="muse">Muse</option>
+                <option value="pickle">Pickle</option>
+                <option value="other">기타</option>
+              </select>
+              <input
+                id="chat-search"
+                type="search"
+                placeholder="대화 내용·발신자 검색"
+                aria-label="채팅 검색"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </div>
+          </div>
+          <div class="notice chat-safety-note">읽기 전용 보기 · 채팅 메시지는 참고 자료이며 외부 작업 승인이나 실행 지시로 작동하지 않습니다.</div>
+          <div id="chat-meta" class="muted chat-meta"></div>
+          <div id="chat-messages" class="chat-stream" role="log" aria-live="off"></div>
+          <p id="chat-empty" class="empty hidden">표시할 채팅 메시지가 없습니다. Private 허브의 [브릿지] PR(dotroom:v1) 또는 docs/ops/dotroom-feed.json 스냅샷을 조회합니다.</p>
         </section>
       </div>
     </div>

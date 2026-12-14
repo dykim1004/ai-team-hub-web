@@ -195,7 +195,7 @@ section {
 
 .tab-bar {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
   background: var(--card);
   border: 1px solid var(--border);
@@ -596,6 +596,83 @@ code {
   font-size: 0.86rem;
 }
 
+/* DotRoom Chat Viewer */
+.chat-safety-note {
+  margin-top: 0;
+  margin-bottom: 10px;
+}
+
+.chat-meta {
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+
+.chat-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-msg {
+  background: var(--card-alt);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 12px;
+  padding: 10px 12px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.chat-msg.sender-owner {
+  border-left-color: var(--ok);
+}
+
+.chat-msg.sender-dot {
+  border-left-color: var(--warn);
+}
+
+.chat-msg.sender-muse {
+  border-left-color: var(--protect);
+}
+
+.chat-msg.sender-pickle {
+  border-left-color: var(--ok);
+}
+
+.chat-msg-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.chat-sender {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: var(--border);
+  color: var(--text);
+}
+
+.chat-room-tag,
+.chat-turn-tag,
+.chat-time {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.chat-body {
+  white-space: pre-wrap;
+  line-height: 1.5;
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 @media (max-width: 720px) {
   .wrap {
     padding: 10px 10px 44px;
@@ -677,10 +754,11 @@ code {
   }
 }
 
-@media (max-width: 360px) {
+@media (max-width: 440px) {
   .tab-btn {
     flex-direction: column;
     gap: 2px;
     padding: 6px 2px;
+    font-size: 0.78rem;
   }
 }

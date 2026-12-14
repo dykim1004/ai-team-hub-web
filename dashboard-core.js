@@ -419,6 +419,7 @@
         workPrs: prSplit.workPrs,
         dotPr: prSplit.dotPr,
       },
+      chat: input.chat || buildChatModel({ fetched: true }),
     };
   }
 
@@ -441,6 +442,209 @@
     return (fields || []).some((val) => String(val || "").toLowerCase().includes(q));
   }
 
+  const DOTROOM_ENVELOPE_RE = /^\s*<!--\s*dotroom:v1\s+(\{[\s\S]*?\})\s*-->\s*/;
+
+  function normalizeChatSender(rawFrom) {
+    const clean = String(rawFrom || "").trim();
+    const lower = clean.toLowerCase();
+    if (lower === "owner" || clean === "나" || clean === "방장") {
+      return { key: "owner", label: "방장" };
+    }
+    if (lower === "dot") {
+      return { key: "dot", label: "dot" };
+    }
+    if (lower === "muse" || clean === "뮤즈") {
+      return { key: "muse", label: "Muse" };
+    }
+    if (lower === "pickle" || clean === "피클") {
+      return { key: "pickle", label: "Pickle" };
+    }
+    if (lower === "agy" || lower === "agy-cloud") {
+      return { key: "other", label: clean || "agy" };
+    }
+    if (lower === "codex" || lower === "codex-cloud") {
+      return { key: "other", label: clean || "codex" };
+    }
+    return { key: "other", label: clean || "알 수 없음" };
+  }
+
+  function findBridgePrs(openPrs) {
+    const matched = [];
+    for (const pr of openPrs || []) {
+      if (!pr || typeof pr.number !== "number" || pr.number === 1) {
+        continue;
+      }
+      const title = String(pr.title || "");
+      const head = String((pr.head && pr.head.ref) || pr.headRefName || "");
+      if (
+        title.startsWith("[브릿지]") ||
+        title.includes("중계 전용 PR") ||
+        head.includes("dotroom-bridge-inbox")
+      ) {
+        matched.push({
+          number: pr.number,
+          title,
+          headRefName: head,
+          url: safeGitHubHttpsUrl(pr.html_url || pr.url),
+        });
+      }
+    }
+    return matched.slice(0, 5);
+  }
+
+  function parseDotRoomEnvelopeComment(comment, prInfo) {
+    if (!comment || typeof comment.body !== "string") {
+      return null;
+    }
+    const match = comment.body.match(DOTROOM_ENVELOPE_RE);
+    if (!match) {
+      return null;
+    }
+    let meta;
+    try {
+      meta = JSON.parse(match[1]);
+    } catch (_) {
+      return null;
+    }
+    if (!meta || typeof meta !== "object" || Array.isArray(meta)) {
+      return null;
+    }
+    let body = comment.body.slice(match[0].length).trim();
+    const senderRaw = String(meta.from || "").trim();
+    if (senderRaw) {
+      const prefix = `[${senderRaw}]`;
+      if (body.toLowerCase().startsWith(prefix.toLowerCase())) {
+        body = body.slice(prefix.length).trim();
+      }
+    }
+    const sender = normalizeChatSender(senderRaw);
+    const roomName = String(meta.room || (prInfo && prInfo.title) || "브릿지 방").trim();
+    const prNumber = prInfo && typeof prInfo.number === "number" ? prInfo.number : null;
+    const roomKey = prNumber ? `bridge-pr-${prNumber}:${roomName}` : `bridge:${roomName}`;
+    return {
+      id: String(meta.id || comment.id || ""),
+      roomKey,
+      roomName,
+      source: prNumber ? `GitHub 브릿지 PR #${prNumber}` : "GitHub 브릿지",
+      senderKey: sender.key,
+      senderLabel: sender.label,
+      to: Array.isArray(meta.to) ? meta.to.map((x) => String(x || "").trim()).filter(Boolean) : [],
+      turn: typeof meta.turn === "number" && Number.isSafeInteger(meta.turn) ? meta.turn : null,
+      replyTo: meta.replyTo ? String(meta.replyTo) : null,
+      body,
+      time: String(comment.created_at || meta.time || ""),
+      url: safeGitHubHttpsUrl(comment.html_url),
+      prNumber,
+    };
+  }
+
+  function parseDotRoomFeedSnapshot(snapshotJson) {
+    if (!snapshotJson || typeof snapshotJson !== "object" || Array.isArray(snapshotJson)) {
+      return { rooms: [], messages: [], updatedAt: null };
+    }
+    const rooms = [];
+    const messages = [];
+    const rawRooms = Array.isArray(snapshotJson.rooms) ? snapshotJson.rooms : [];
+    for (const r of rawRooms) {
+      if (!r || typeof r !== "object") {
+        continue;
+      }
+      const roomId = String(r.id || r.name || "dotroom").trim();
+      const roomName = String(r.name || roomId).trim();
+      const roomKey = `snapshot:${roomId}`;
+      const source = r.mode === "direct" ? "DotRoom 미러 (직접 연결)" : "DotRoom 미러 스냅샷";
+      rooms.push({ key: roomKey, name: roomName, source });
+      const rawMsgs = Array.isArray(r.messages) ? r.messages : [];
+      for (const m of rawMsgs) {
+        if (!m || typeof m !== "object") {
+          continue;
+        }
+        const sender = normalizeChatSender(m.from || m.author || m.actor);
+        const body = String(m.body || "").trim();
+        if (!body) {
+          continue;
+        }
+        messages.push({
+          id: String(m.id != null ? m.id : ""),
+          roomKey,
+          roomName,
+          source,
+          senderKey: sender.key,
+          senderLabel: sender.label,
+          to: Array.isArray(m.to) ? m.to.map((x) => String(x || "").trim()).filter(Boolean) : [],
+          turn: typeof m.turn === "number" && Number.isSafeInteger(m.turn) ? m.turn : null,
+          replyTo: m.question_id ? String(m.question_id) : null,
+          body,
+          time: String(m.time || ""),
+          url: null,
+          prNumber: null,
+        });
+      }
+    }
+    return {
+      rooms,
+      messages,
+      updatedAt: snapshotJson.updated_at ? String(snapshotJson.updated_at) : null,
+    };
+  }
+
+  function buildChatModel(input) {
+    const opts = input || {};
+    const roomMap = new Map();
+    const messages = [];
+    let ignoredComments = 0;
+
+    const snap = parseDotRoomFeedSnapshot(opts.snapshotJson);
+    for (const r of snap.rooms) {
+      roomMap.set(r.key, r);
+    }
+    for (const m of snap.messages) {
+      messages.push(m);
+    }
+
+    for (const entry of opts.bridgeFeeds || []) {
+      const prInfo = entry.pr || {};
+      const comments = Array.isArray(entry.comments) ? entry.comments : [];
+      for (const comment of comments) {
+        const parsed = parseDotRoomEnvelopeComment(comment, prInfo);
+        if (!parsed) {
+          ignoredComments += 1;
+          continue;
+        }
+        if (!roomMap.has(parsed.roomKey)) {
+          roomMap.set(parsed.roomKey, {
+            key: parsed.roomKey,
+            name: parsed.roomName,
+            source: parsed.source,
+            url: prInfo.url || null,
+          });
+        }
+        messages.push(parsed);
+      }
+    }
+
+    messages.sort((a, b) => {
+      const ta = Date.parse(a.time || "");
+      const tb = Date.parse(b.time || "");
+      if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
+        return ta - tb;
+      }
+      return String(a.id).localeCompare(String(b.id));
+    });
+
+    return {
+      fetched: Boolean(opts.fetched !== false),
+      hasSnapshot: Boolean(opts.snapshotJson),
+      snapshotUpdatedAt: snap.updatedAt,
+      bridgePrCount: (opts.bridgeFeeds || []).length,
+      truncated: Boolean(opts.truncated),
+      error: opts.error || null,
+      ignoredComments,
+      rooms: Array.from(roomMap.values()),
+      messages,
+    };
+  }
+
   return {
     DEFAULT_REPO,
     parseRepoSlug,
@@ -454,6 +658,11 @@
     summarizePoolIndependence,
     summarizeBudgetCounts,
     matchesSearchQuery,
+    normalizeChatSender,
+    findBridgePrs,
+    parseDotRoomEnvelopeComment,
+    parseDotRoomFeedSnapshot,
+    buildChatModel,
     extractPoolAlias,
     parseMarkdownSections,
     decodeBase64Utf8,

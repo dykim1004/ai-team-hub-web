@@ -153,14 +153,17 @@ function createFakeDom() {
     ["tab-tasks", "button"],
     ["tab-prs", "button"],
     ["tab-agents", "button"],
+    ["tab-chat", "button"],
     ["badge-overview", "span"],
     ["badge-tasks", "span"],
     ["badge-prs", "span"],
     ["badge-agents", "span"],
+    ["badge-chat", "span"],
     ["panel-overview", "div"],
     ["panel-tasks", "div"],
     ["panel-prs", "div"],
     ["panel-agents", "div"],
+    ["panel-chat", "div"],
     ["kpi-btn-decisions", "button"],
     ["kpi-btn-progress", "button"],
     ["kpi-btn-waiting", "button"],
@@ -193,6 +196,13 @@ function createFakeDom() {
     ["agents-pool-meta", "div"],
     ["agent-grid", "div"],
     ["agents-empty-filter", "p"],
+    ["chat-heading", "h2"],
+    ["chat-room-select", "select"],
+    ["chat-sender-filter", "select"],
+    ["chat-search", "input"],
+    ["chat-meta", "div"],
+    ["chat-messages", "div"],
+    ["chat-empty", "p"],
   ];
 
   for (const [id, tag] of ids) {
@@ -213,6 +223,8 @@ function createFakeDom() {
 
   byId.get("repo-input").value = "org-a/repo-a";
   byId.get("status-filter").value = "all";
+  byId.get("chat-room-select").value = "all";
+  byId.get("chat-sender-filter").value = "all";
   for (const hiddenId of [
     "refresh-btn",
     "auth-toggle-btn",
@@ -223,8 +235,10 @@ function createFakeDom() {
     "panel-tasks",
     "panel-prs",
     "panel-agents",
+    "panel-chat",
     "tasks-empty-search",
     "agents-empty-filter",
+    "chat-empty",
   ]) {
     const el = byId.get(hiddenId);
     el.classList.add("hidden");
@@ -398,6 +412,21 @@ function makeStandardFetch(opts = {}) {
     if (url.endsWith("pulls/1")) {
       return okResponse(SAMPLE_OPEN_PRS[2]);
     }
+    if (url.endsWith("contents/docs/ops/dotroom-feed.json")) {
+      if (opts.chatSnapshotRaw !== undefined) {
+        return okResponse({ content: b64(opts.chatSnapshotRaw) });
+      }
+      return errorResponse(404);
+    }
+    if (url.includes("/comments?per_page=100")) {
+      if (opts.chatCommentsErrorStatus) {
+        return errorResponse(opts.chatCommentsErrorStatus);
+      }
+      return okResponse(
+        opts.bridgeComments ?? [],
+        opts.chatTruncated ? { Link: '<https://api.github.com/x?page=2>; rel="next"' } : {}
+      );
+    }
     throw new Error(`unexpected url ${url}`);
   };
   return { fn, getCount: () => count };
@@ -568,7 +597,7 @@ test("P2 regression: sensitive-leak block clears all panels and keeps disconnect
   assert.equal(dom.byId.get("disconnect-btn").hidden, true);
 });
 
-test("UX & accessibility: 4-tab keyboard/click navigation, KPI focus jumps, auth toggle, search/filter, and zero re-fetch", async () => {
+test("UX & accessibility: 5-tab keyboard/click navigation, KPI focus jumps, auth toggle, search/filter, and zero re-fetch", async () => {
   const dom = createFakeDom();
   const storage = createFakeStorage();
   const mock = makeStandardFetch();
@@ -618,6 +647,10 @@ test("UX & accessibility: 4-tab keyboard/click navigation, KPI focus jumps, auth
   assert.equal(dom.activeElement, dom.byId.get("tab-tasks"));
 
   dom.byId.get("tab-list").dispatch("keydown", { key: "End", preventDefault() {} });
+  assert.equal(app.getActiveTab(), "chat");
+  assert.equal(dom.byId.get("panel-chat").hidden, false);
+
+  dom.byId.get("tab-list").dispatch("keydown", { key: "ArrowLeft", preventDefault() {} });
   assert.equal(app.getActiveTab(), "agents");
   assert.equal(dom.byId.get("panel-agents").hidden, false);
 
@@ -737,4 +770,112 @@ test("P2 regression: browser auto-init survives SecurityError on sessionStorage 
   assert.equal(dom.byId.get("dashboard-content").hidden, true);
   assert.equal(dom.byId.get("auth-section").hidden, false);
   assert.equal(dom.byId.get("disconnect-btn").hidden, true);
+});
+
+test("Chat tab renders DotRoom bridge PR + snapshot, filters in memory, blocks sensitive leaks, and clears on disconnect", async () => {
+  const dom = createFakeDom();
+  const bridgePr = {
+    number: 13,
+    title: "[브릿지] Muse 검증 방 메시지 중계 전용 PR",
+    head: { ref: "muse/dotroom-bridge-inbox" },
+    draft: false,
+    html_url: "https://github.com/org-a/repo-a/pull/13",
+  };
+  const mock = makeStandardFetch({
+    openPrs: [...SAMPLE_OPEN_PRS, bridgePr],
+    bridgeComments: [
+      {
+        id: 201,
+        created_at: "2026-12-14T01:00:00Z",
+        html_url: "https://github.com/org-a/repo-a/pull/13#issuecomment-201",
+        body: '<!-- dotroom:v1 {"id":"m1","room":"Muse 검증","from":"dot","to":["pickle"],"turn":1} -->\n[dot] 피클 연결 확인합니다.',
+      },
+      {
+        id: 202,
+        created_at: "2026-12-14T01:02:00Z",
+        html_url: "https://github.com/org-a/repo-a/pull/13#issuecomment-202",
+        body: "봉투 없는 일반 코멘트",
+      },
+    ],
+    chatSnapshotRaw: JSON.stringify({
+      schema_version: 1,
+      updated_at: "2026-12-14T01:05:00Z",
+      rooms: [
+        {
+          id: "direct-main",
+          name: "운영 직접 방",
+          mode: "direct",
+          messages: [
+            { id: 10, from: "pickle", body: "피클 응답입니다.", time: "2026-12-14T01:03:00Z", turn: 2 },
+          ],
+        },
+      ],
+    }),
+  });
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn: mock.fn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+  });
+
+  dom.byId.get("token-input").value = "synthetic-chat-token";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+
+  const fetchCountAfterLoad = mock.getCount();
+  assert.equal(dom.byId.get("badge-chat").textContent, "2");
+  dom.byId.get("tab-chat").dispatch("click");
+  assert.equal(app.getActiveTab(), "chat");
+  assert.equal(dom.byId.get("panel-chat").hidden, false);
+
+  const initialChatText = dom.byId.get("chat-messages").collectText();
+  assert.match(initialChatText, /피클 연결 확인합니다/);
+  assert.match(initialChatText, /피클 응답입니다/);
+  assert.doesNotMatch(initialChatText, /봉투 없는 일반 코멘트/);
+
+  // Filter by sender=pickle
+  dom.byId.get("chat-sender-filter").value = "pickle";
+  dom.byId.get("chat-sender-filter").dispatch("change");
+  assert.match(dom.byId.get("chat-messages").collectText(), /피클 응답입니다/);
+  assert.doesNotMatch(dom.byId.get("chat-messages").collectText(), /피클 연결 확인합니다/);
+
+  // Search with no match -> shows empty state, zero extra fetches
+  dom.byId.get("chat-search").value = "없는채팅검색어";
+  dom.byId.get("chat-search").dispatch("input");
+  assert.equal(dom.byId.get("chat-empty").hidden, false);
+  assert.equal(mock.getCount(), fetchCountAfterLoad);
+
+  // Disconnect clears chat DOM and search input
+  dom.byId.get("disconnect-btn").dispatch("click");
+  assert.equal(dom.byId.get("chat-messages").children.length, 0);
+  assert.equal(dom.byId.get("chat-search").value, "");
+
+  // Sensitive leak inside bridge chat comment blocks entire render
+  const domLeak = createFakeDom();
+  const synthEmail = ["chat.leak", "@", "example.invalid"].join("");
+  App.initDashboardApp({
+    doc: domLeak,
+    core: Core,
+    fetchFn: makeStandardFetch({
+      openPrs: [...SAMPLE_OPEN_PRS, bridgePr],
+      bridgeComments: [
+        {
+          id: 301,
+          created_at: "2026-12-14T02:00:00Z",
+          body: `<!-- dotroom:v1 {"id":"m9","room":"Muse 검증","from":"dot"} -->\n문의: ${synthEmail}`,
+        },
+      ],
+    }).fn,
+    storage: createFakeStorage(),
+    AbortControllerCtor: AbortController,
+  });
+  domLeak.byId.get("token-input").value = "synthetic-leak-token";
+  domLeak.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(domLeak.byId.get("dashboard-content").hidden, true);
+  assert.equal(domLeak.byId.get("chat-messages").children.length, 0);
+  assert.match(domLeak.byId.get("status-banner").textContent, /보안 차단/);
 });

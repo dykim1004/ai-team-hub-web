@@ -27,7 +27,7 @@
 
   const SESSION_TOKEN_KEY = "ai_team_hub_pat_session";
   const SESSION_REPO_KEY = "ai_team_hub_repo_session";
-  const TAB_ORDER = ["overview", "tasks", "prs", "agents"];
+  const TAB_ORDER = ["overview", "tasks", "prs", "agents", "chat"];
 
   function initDashboardApp(options) {
     const doc = options.doc;
@@ -48,6 +48,8 @@
     let activeTab = "overview";
     let taskFilter = "all";
     let prFilter = "all";
+    let chatRoomFilter = "all";
+    let chatSenderFilter = "all";
     let authExpanded = true;
 
     const els = {
@@ -71,18 +73,21 @@
         tasks: doc.getElementById("tab-tasks"),
         prs: doc.getElementById("tab-prs"),
         agents: doc.getElementById("tab-agents"),
+        chat: doc.getElementById("tab-chat"),
       },
       badges: {
         overview: doc.getElementById("badge-overview"),
         tasks: doc.getElementById("badge-tasks"),
         prs: doc.getElementById("badge-prs"),
         agents: doc.getElementById("badge-agents"),
+        chat: doc.getElementById("badge-chat"),
       },
       panels: {
         overview: doc.getElementById("panel-overview"),
         tasks: doc.getElementById("panel-tasks"),
         prs: doc.getElementById("panel-prs"),
         agents: doc.getElementById("panel-agents"),
+        chat: doc.getElementById("panel-chat"),
       },
       kpiBtns: {
         decisions: doc.getElementById("kpi-btn-decisions"),
@@ -118,6 +123,13 @@
       agentsPoolMeta: doc.getElementById("agents-pool-meta"),
       agentGrid: doc.getElementById("agent-grid"),
       agentsEmptyFilter: doc.getElementById("agents-empty-filter"),
+      chatHeading: doc.getElementById("chat-heading"),
+      chatRoomSelect: doc.getElementById("chat-room-select"),
+      chatSenderFilter: doc.getElementById("chat-sender-filter"),
+      chatSearch: doc.getElementById("chat-search"),
+      chatMeta: doc.getElementById("chat-meta"),
+      chatMessages: doc.getElementById("chat-messages"),
+      chatEmpty: doc.getElementById("chat-empty"),
     };
 
     const taskFilterBtns =
@@ -308,6 +320,18 @@
       clearChildren(els.progressBody);
       clearChildren(els.waitingBody);
       clearChildren(els.doneBody);
+      clearChildren(els.chatMessages);
+      if (els.chatRoomSelect) {
+        clearChildren(els.chatRoomSelect);
+        const allOpt = el("option", "", "전체 방");
+        allOpt.value = "all";
+        els.chatRoomSelect.appendChild(allOpt);
+        els.chatRoomSelect.value = "all";
+      }
+      if (els.chatSenderFilter) els.chatSenderFilter.value = "all";
+      if (els.chatSearch) els.chatSearch.value = "";
+      if (els.chatMeta) els.chatMeta.textContent = "";
+      setVisible(els.chatEmpty, false);
       if (els.agentsPoolMeta) els.agentsPoolMeta.textContent = "";
       if (els.taskSearch) els.taskSearch.value = "";
       if (els.statusFilter) els.statusFilter.value = "all";
@@ -315,6 +339,8 @@
       setVisible(els.agentsEmptyFilter, false);
       taskFilter = "all";
       prFilter = "all";
+      chatRoomFilter = "all";
+      chatSenderFilter = "all";
       for (const btn of taskFilterBtns) {
         const isAll = btn.dataset && btn.dataset.taskFilter === "all";
         btn.classList.toggle("active", isAll);
@@ -402,7 +428,7 @@
 
     function describeApiError(err) {
       if (err instanceof SyntaxError) {
-        return "응답 JSON 파싱에 실패했습니다 (budget-state.json 형식을 확인하세요).";
+        return "응답 JSON 파싱에 실패했습니다 (JSON 형식을 확인하세요).";
       }
       if (!err || typeof err.status !== "number") {
         return "네트워크 오류로 GitHub API에 연결하지 못했습니다.";
@@ -765,6 +791,126 @@
       if (els.badges.agents) {
         els.badges.agents.textContent = String(model.summary.agents);
       }
+      if (els.badges.chat) {
+        const chat = model.chat || { fetched: false, truncated: false, messages: [] };
+        if (!chat.fetched) {
+          els.badges.chat.textContent = "미조회";
+        } else if (chat.truncated) {
+          els.badges.chat.textContent = `${chat.messages.length}+`;
+        } else {
+          els.badges.chat.textContent = String(chat.messages.length);
+        }
+      }
+    }
+
+    function formatChatTime(rawTime) {
+      if (!rawTime) {
+        return "-";
+      }
+      const parsed = Date.parse(rawTime);
+      if (Number.isNaN(parsed)) {
+        return String(rawTime);
+      }
+      const kst = new Date(parsed + 9 * 60 * 60 * 1000);
+      const yyyy = kst.getUTCFullYear();
+      const mm = String(kst.getUTCMonth() + 1).padStart(2, "0");
+      const dd = String(kst.getUTCDate()).padStart(2, "0");
+      const hh = String(kst.getUTCHours()).padStart(2, "0");
+      const mi = String(kst.getUTCMinutes()).padStart(2, "0");
+      return `${yyyy}-${mm}-${dd} ${hh}:${mi} KST`;
+    }
+
+    function renderChatPanel(model) {
+      if (!els.chatMessages) return;
+      const chat = model.chat || {
+        fetched: false,
+        hasSnapshot: false,
+        bridgePrCount: 0,
+        truncated: false,
+        error: null,
+        ignoredComments: 0,
+        rooms: [],
+        messages: [],
+      };
+
+      if (els.chatRoomSelect) {
+        clearChildren(els.chatRoomSelect);
+        const allOpt = el("option", "", `전체 방 (${chat.rooms.length})`);
+        allOpt.value = "all";
+        els.chatRoomSelect.appendChild(allOpt);
+        const validKeys = new Set(["all"]);
+        for (const r of chat.rooms) {
+          validKeys.add(r.key);
+          const opt = el("option", "", `${r.name} · ${r.source}`);
+          opt.value = r.key;
+          els.chatRoomSelect.appendChild(opt);
+        }
+        if (!validKeys.has(chatRoomFilter)) {
+          chatRoomFilter = "all";
+        }
+        els.chatRoomSelect.value = chatRoomFilter;
+      }
+
+      const query = els.chatSearch ? els.chatSearch.value : "";
+      const filtered = chat.messages.filter((m) => {
+        if (chatRoomFilter !== "all" && m.roomKey !== chatRoomFilter) {
+          return false;
+        }
+        if (chatSenderFilter !== "all" && m.senderKey !== chatSenderFilter) {
+          return false;
+        }
+        return Core.matchesSearchQuery(
+          [m.senderLabel, m.roomName, m.body, (m.to || []).join(" "), m.source],
+          query
+        );
+      });
+
+      if (els.chatMeta) {
+        const parts = [
+          `브릿지 PR ${chat.bridgePrCount}건`,
+          chat.hasSnapshot
+            ? `미러 스냅샷 연결${chat.snapshotUpdatedAt ? `(${formatChatTime(chat.snapshotUpdatedAt)})` : ""}`
+            : "미러 스냅샷 미등록",
+          `표시 ${filtered.length}/${chat.messages.length}건`,
+        ];
+        if (chat.truncated) {
+          parts.push("일부 조회(100건 상한)");
+        }
+        if (chat.ignoredComments > 0) {
+          parts.push(`비봉투 코멘트 ${chat.ignoredComments}건 제외`);
+        }
+        if (chat.error) {
+          parts.push(`오류: ${chat.error}`);
+        }
+        els.chatMeta.textContent = parts.join(" · ");
+      }
+
+      clearChildren(els.chatMessages);
+      for (const m of filtered) {
+        const card = el("article", `chat-msg sender-${m.senderKey || "other"}`);
+        const head = el("div", "chat-msg-head");
+        head.appendChild(el("span", "chat-sender", m.senderLabel));
+        head.appendChild(el("span", "chat-room-tag", `${m.roomName} (${m.source})`));
+        if (m.turn !== null && m.turn !== undefined) {
+          head.appendChild(el("span", "chat-turn-tag", `턴 #${m.turn}`));
+        }
+        if (m.to && m.to.length > 0) {
+          head.appendChild(el("span", "chat-turn-tag", `→ ${m.to.join(", ")}`));
+        }
+        head.appendChild(el("span", "chat-time", formatChatTime(m.time)));
+        if (m.url) {
+          const link = el("a", "chat-time", "원문");
+          link.href = m.url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          head.appendChild(link);
+        }
+        card.appendChild(head);
+        card.appendChild(el("div", "chat-body", m.body || "(내용 없음)"));
+        els.chatMessages.appendChild(card);
+      }
+
+      setVisible(els.chatEmpty, filtered.length === 0);
     }
 
     function renderDashboard(model) {
@@ -775,6 +921,7 @@
       renderTasksPanel(model);
       renderPrsPanel(model);
       renderAgentsPanel(model);
+      renderChatPanel(model);
       setVisible(els.dashboardContent, true);
       setAuthExpanded(false);
       setActiveTab(activeTab);
@@ -928,6 +1075,107 @@
           return;
         }
 
+        let snapshotJson = null;
+        let chatError = null;
+        let chatTruncated = Boolean(prsTruncated);
+        const bridgeFeeds = [];
+        let chatFetched = true;
+
+        try {
+          const snapRes = await githubGetJson(
+            parsedRepo.slug,
+            "contents/docs/ops/dotroom-feed.json",
+            token,
+            signal
+          );
+          if (isStale()) {
+            return;
+          }
+          const snapRaw = Core.decodeBase64Utf8(snapRes.data.content);
+          const snapLeak = Core.findSensitiveLeak(snapRaw);
+          if (snapLeak) {
+            clearAllDashboardDom();
+            setAuthExpanded(true);
+            syncAuthControls();
+            showBanner(
+              els.statusBanner,
+              `보안 차단: 채팅 미러 스냅샷에서 민감 정보 패턴(${snapLeak})이 감지되어 표시를 중단했습니다.`,
+              "error"
+            );
+            return;
+          }
+          snapshotJson = JSON.parse(snapRaw);
+        } catch (snapErr) {
+          if (isStale()) {
+            return;
+          }
+          if (!snapErr || snapErr.status !== 404) {
+            chatError = describeApiError(snapErr);
+          }
+        }
+
+        const bridgePrs = !prsError ? Core.findBridgePrs(openPrs) : [];
+        if (prsError) {
+          chatFetched = Boolean(snapshotJson);
+          if (!chatError) {
+            chatError = prsError;
+          }
+        } else {
+          for (const bpr of bridgePrs) {
+            if (isStale()) {
+              return;
+            }
+            try {
+              const commentsRes = await githubGetJson(
+                parsedRepo.slug,
+                `issues/${bpr.number}/comments?per_page=100`,
+                token,
+                signal
+              );
+              if (isStale()) {
+                return;
+              }
+              const comments = Array.isArray(commentsRes.data) ? commentsRes.data : [];
+              if (Core.parseLinkHasNext(commentsRes.link)) {
+                chatTruncated = true;
+              }
+              const commentLeak = Core.findSensitiveLeak(
+                comments.map((c) => String((c && c.body) || "")).join("\n")
+              );
+              if (commentLeak) {
+                clearAllDashboardDom();
+                setAuthExpanded(true);
+                syncAuthControls();
+                showBanner(
+                  els.statusBanner,
+                  `보안 차단: 브릿지 PR #${bpr.number} 대화에서 민감 정보 패턴(${commentLeak})이 감지되어 표시를 중단했습니다.`,
+                  "error"
+                );
+                return;
+              }
+              bridgeFeeds.push({ pr: bpr, comments });
+            } catch (cErr) {
+              if (isStale()) {
+                return;
+              }
+              chatFetched = Boolean(snapshotJson) || bridgeFeeds.length > 0;
+              chatError = describeApiError(cErr);
+            }
+          }
+        }
+
+        if (isStale()) {
+          return;
+        }
+
+        const chatModel = Core.buildChatModel({
+          fetched: chatFetched,
+          snapshotJson,
+          bridgeFeeds,
+          truncated: chatTruncated,
+          error: chatError,
+        });
+
         const model = Core.buildDashboardModel({
           repoSlug: parsedRepo.slug,
           headSha,
@@ -939,6 +1187,7 @@
           dotPrFallback,
           prsTruncated,
           prsError,
+          chat: chatModel,
         });
 
         renderDashboard(model);
@@ -1050,6 +1299,32 @@
       els.taskSearch.addEventListener("input", function () {
         if (currentModel) {
           renderTasksPanel(currentModel);
+        }
+      });
+    }
+
+    if (els.chatRoomSelect) {
+      els.chatRoomSelect.addEventListener("change", function () {
+        chatRoomFilter = els.chatRoomSelect.value || "all";
+        if (currentModel) {
+          renderChatPanel(currentModel);
+        }
+      });
+    }
+
+    if (els.chatSenderFilter) {
+      els.chatSenderFilter.addEventListener("change", function () {
+        chatSenderFilter = els.chatSenderFilter.value || "all";
+        if (currentModel) {
+          renderChatPanel(currentModel);
+        }
+      });
+    }
+
+    if (els.chatSearch) {
+      els.chatSearch.addEventListener("input", function () {
+        if (currentModel) {
+          renderChatPanel(currentModel);
         }
       });
     }
