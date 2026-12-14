@@ -80,19 +80,20 @@
       </details>
 
       <details id="control-auth-details" class="control-details">
-        <summary>회의방 생성·토론 지시 직접 전송 설정 (선택 · 메모리 전용)</summary>
+        <summary>회의방 생성·토론 지시 직접 전송 설정 (비대칭 기기 키 자동 생성 · 비밀키 입력 없음)</summary>
         <p class="muted control-warning">
-          <strong>보안 경계 안내:</strong> 이 공개 페이지의 스크립트가 입력된 방장 제어 키로 브라우저에서 <code>HMAC-SHA256</code> 서명을 수행합니다.
-          제어 모드를 켜면 쓰기 PAT와 제어 키 모두 <strong>메모리 전용(비추출 CryptoKey)</strong>으로만 유지되며, <code>sessionStorage</code> 저장은 자동 차단·삭제됩니다.
-          전용 제어 PR 댓글 전송에는 Fine-grained PAT의 최소 쓰기 권한(<code>Pull requests: Read &amp; Write</code> 또는 <code>Issues: Read &amp; Write</code>, 실환경 별도 검증 필요)이 필요하며 사용 후 반드시 <strong>연결 해제 / 토큰 삭제</strong>를 누르세요.
+          <strong>보안 경계 안내:</strong> <strong>기기 키 자동 생성</strong>을 누르면 브라우저가 <strong>비추출 <code>ECDSA P-256</code> 개인키</strong>를 생성해 이 기기의 <code>IndexedDB</code>에만 보관하며, 개인키는 절대 외부로 내보내지지 않습니다.
+          화면에 표시·복사되는 값은 비밀이 아닌 <strong>공개키</strong>뿐이므로 Discord에 붙여넣어 <code>Muse</code> VM에 등록할 수 있습니다.
+          제어 모드가 켜지면 쓰기 PAT는 항상 <strong>메모리 전용</strong>으로 유지되고 <code>sessionStorage</code> 저장은 자동 차단·삭제됩니다.
+          (같은 <code>github.io</code> origin 경계를 공유하므로 개인 기기에서만 저장하고 공용 기기에서는 <strong>이 기기 저장 키 영구 삭제</strong>를 누르세요.)
         </p>
         <div class="auth-grid control-grid">
           <div class="field">
             <label for="control-pr-input">전용 제어 PR 번호 (PR #1·#13 금지)</label>
-            <input id="control-pr-input" type="number" min="2" step="1" placeholder="예: 26" autocomplete="off" />
+            <input id="control-pr-input" type="number" min="2" step="1" value="27" placeholder="예: 27" autocomplete="off" />
           </div>
           <div class="field">
-            <label for="control-key-id-input">제어 키 ID</label>
+            <label for="control-key-id-input">기기 키 ID</label>
             <input id="control-key-id-input" type="text" value="k1" maxlength="32" autocomplete="off" spellcheck="false" />
           </div>
           <div class="field">
@@ -100,13 +101,33 @@
             <input id="control-author-id-input" type="number" min="1" step="1" placeholder="자동 조회" autocomplete="off" />
           </div>
           <div class="field">
-            <label for="control-secret-input">방장 제어 키 (32자 이상 · 등록 즉시 입력창 비움)</label>
-            <input id="control-secret-input" type="password" placeholder="32자 이상 제어 키" autocomplete="off" spellcheck="false" />
+            <label for="control-ack-pubkey-input">서버 결과 검증 공개키 (선택 · Muse 제공 SPKI 공개키)</label>
+            <input id="control-ack-pubkey-input" type="text" placeholder="선택 입력 (미입력 시 결과 댓글 미검증 유지)" autocomplete="off" spellcheck="false" />
           </div>
         </div>
+        <details class="muted control-advanced-hmac">
+          <summary>고급: 기존 대칭 제어 키(HMAC) 직접 입력으로 켜기</summary>
+          <div class="field control-advanced-field">
+            <label for="control-secret-input">방장 대칭 제어 키 (32자 이상 · 등록 즉시 입력창 비움)</label>
+            <input id="control-secret-input" type="password" placeholder="비대칭 자동 생성 사용 시 비워두세요" autocomplete="off" spellcheck="false" />
+          </div>
+        </details>
+        <label class="checkbox-row">
+          <input id="remember-device-key" type="checkbox" checked />
+          <span>이 기기 브라우저(<code>IndexedDB</code>)에 비추출 <code>CryptoKey</code> 저장 — 다음 접속부터 키 재입력 없이 자동 연결 (개인 기기 전용)</span>
+        </label>
         <div class="auth-actions">
-          <button id="enable-control-btn" type="button" class="primary">제어 모드 켜기 (비추출 키 등록)</button>
+          <button id="generate-control-key-btn" type="button" class="primary">기기 키 자동 생성 &amp; 공개키 복사</button>
+          <button id="enable-control-btn" type="button">입력한 키/설정으로 켜기</button>
           <button id="disable-control-btn" type="button" class="danger hidden">제어 모드 해제</button>
+          <button id="delete-saved-key-btn" type="button" class="danger hidden">이 기기 저장 키 영구 삭제</button>
+        </div>
+        <div id="generated-key-box" class="generated-key-box hidden" hidden role="region" aria-label="기기 공개키 등록 안내">
+          <div id="generated-key-status" class="generated-key-status"></div>
+          <div class="studio-actions">
+            <button id="copy-generated-key-btn" type="button" class="primary">Muse 등록용 공개키 문구 복사 (Discord 붙여넣기용)</button>
+            <button id="clear-generated-key-btn" type="button">안내 닫기</button>
+          </div>
         </div>
       </details>
     </section>
