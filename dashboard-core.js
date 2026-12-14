@@ -221,7 +221,10 @@
     if (typeof ack.keyId !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(ack.keyId)) {
       return null;
     }
-    if (typeof ack.sig !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(ack.sig)) {
+    if (
+      typeof ack.sig !== "string" ||
+      !(/^[A-Za-z0-9_-]{43}$/.test(ack.sig) || /^[A-Za-z0-9_-]{86}$/.test(ack.sig))
+    ) {
       return null;
     }
     return {

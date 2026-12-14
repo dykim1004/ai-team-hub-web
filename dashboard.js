@@ -7,6 +7,101 @@
     }
   }
 
+  function createSafeIndexedDbKeyStore(globalObj) {
+    let idb = null;
+    try {
+      idb = globalObj && globalObj.indexedDB ? globalObj.indexedDB : null;
+    } catch (_) {
+      return null;
+    }
+    if (!idb || typeof idb.open !== "function") {
+      return null;
+    }
+    const DB_NAME = "ai_team_hub_control_keys_v1";
+    const STORE_NAME = "keys";
+    const RECORD_KEY = "owner_control_key";
+
+    function openDb() {
+      return new Promise((resolve, reject) => {
+        try {
+          const req = idb.open(DB_NAME, 1);
+          req.onupgradeneeded = function () {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+              db.createObjectStore(STORE_NAME);
+            }
+          };
+          req.onsuccess = function () {
+            resolve(req.result);
+          };
+          req.onerror = function () {
+            reject(req.error || new Error("IndexedDB 열기 실패"));
+          };
+        } catch (err) {
+          reject(err);
+        }
+      });
+    }
+
+    return {
+      async load() {
+        const db = await openDb();
+        return new Promise((resolve, reject) => {
+          try {
+            const tx = db.transaction(STORE_NAME, "readonly");
+            const req = tx.objectStore(STORE_NAME).get(RECORD_KEY);
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => reject(req.error || new Error("키 조회 실패"));
+            tx.oncomplete = () => db.close();
+          } catch (err) {
+            db.close();
+            reject(err);
+          }
+        });
+      },
+      async save(record) {
+        const db = await openDb();
+        return new Promise((resolve, reject) => {
+          try {
+            const tx = db.transaction(STORE_NAME, "readwrite");
+            tx.objectStore(STORE_NAME).put(record, RECORD_KEY);
+            tx.oncomplete = () => {
+              db.close();
+              resolve();
+            };
+            tx.onerror = () => {
+              db.close();
+              reject(tx.error || new Error("키 저장 실패"));
+            };
+          } catch (err) {
+            db.close();
+            reject(err);
+          }
+        });
+      },
+      async remove() {
+        const db = await openDb();
+        return new Promise((resolve, reject) => {
+          try {
+            const tx = db.transaction(STORE_NAME, "readwrite");
+            tx.objectStore(STORE_NAME).delete(RECORD_KEY);
+            tx.oncomplete = () => {
+              db.close();
+              resolve();
+            };
+            tx.onerror = () => {
+              db.close();
+              reject(tx.error || new Error("키 삭제 실패"));
+            };
+          } catch (err) {
+            db.close();
+            reject(err);
+          }
+        });
+      },
+    };
+  }
+
   const api = factory();
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;
@@ -18,6 +113,7 @@
         core: root.HubDashboardCore,
         fetchFn: typeof fetch !== "undefined" ? fetch.bind(root) : null,
         storage: getSafeSessionStorage(root),
+        keyStore: createSafeIndexedDbKeyStore(root),
         AbortControllerCtor: typeof AbortController !== "undefined" ? AbortController : null,
         cryptoObj: typeof crypto !== "undefined" ? crypto : null,
         clipboard:
@@ -43,6 +139,7 @@
     const Core = options.core;
     const fetchFn = options.fetchFn;
     const storage = options.storage;
+    const keyStore = options.keyStore || null;
     const AbortControllerCtor = options.AbortControllerCtor;
     const cryptoObj =
       options.cryptoObj !== undefined
@@ -65,12 +162,20 @@
     let commandAbortController = null;
     let commandSubmitInFlight = false;
     let pendingSubmission = null;
+    let pendingOneTimeGeneratedSecret = "";
+    let hasSavedDeviceKey = false;
+    let userManuallyDisabledControl = false;
     let controlState = {
       enabled: false,
+      type: "hmac",
       pr: null,
       keyId: "k1",
       authorId: null,
       cryptoKey: null,
+      publicKeySpki: null,
+      ackVerifyKey: null,
+      ackPublicKeySpki: null,
+      persisted: false,
     };
     let recentCommands = [];
     let newRoomTargets = new Set(["all"]);
@@ -160,9 +265,17 @@
       controlPrInput: doc.getElementById("control-pr-input"),
       controlKeyIdInput: doc.getElementById("control-key-id-input"),
       controlAuthorIdInput: doc.getElementById("control-author-id-input"),
+      controlAckPubkeyInput: doc.getElementById("control-ack-pubkey-input"),
       controlSecretInput: doc.getElementById("control-secret-input"),
+      rememberDeviceKey: doc.getElementById("remember-device-key"),
+      generateControlKeyBtn: doc.getElementById("generate-control-key-btn"),
       enableControlBtn: doc.getElementById("enable-control-btn"),
       disableControlBtn: doc.getElementById("disable-control-btn"),
+      deleteSavedKeyBtn: doc.getElementById("delete-saved-key-btn"),
+      generatedKeyBox: doc.getElementById("generated-key-box"),
+      generatedKeyStatus: doc.getElementById("generated-key-status"),
+      copyGeneratedKeyBtn: doc.getElementById("copy-generated-key-btn"),
+      clearGeneratedKeyBtn: doc.getElementById("clear-generated-key-btn"),
       newRoomToggleBtn: doc.getElementById("new-room-toggle-btn"),
       chatRoomPills: doc.getElementById("chat-room-pills"),
       newRoomPanel: doc.getElementById("new-room-panel"),
@@ -456,20 +569,63 @@
       );
     }
 
+    async function generateNonExtractableP256KeyPair() {
+      if (
+        !cryptoObj ||
+        !cryptoObj.subtle ||
+        typeof cryptoObj.subtle.generateKey !== "function" ||
+        typeof cryptoObj.subtle.exportKey !== "function"
+      ) {
+        throw new Error("브라우저 Web Crypto 비대칭 키 생성(ECDSA P-256)을 사용할 수 없습니다.");
+      }
+      const kp = await cryptoObj.subtle.generateKey(
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["sign", "verify"]
+      );
+      if (!kp || !kp.privateKey || kp.privateKey.extractable !== false) {
+        throw new Error("비추출 개인키 생성 검증에 실패했습니다.");
+      }
+      const spkiBuf = await cryptoObj.subtle.exportKey("spki", kp.publicKey);
+      return {
+        privateKey: kp.privateKey,
+        publicKeySpki: bytesToBase64Url(new Uint8Array(spkiBuf)),
+      };
+    }
+
+    async function importP256PublicKey(spkiB64u) {
+      const clean = String(spkiB64u || "").trim();
+      if (!/^[A-Za-z0-9_-]{110,140}$/.test(clean)) {
+        throw new Error("유효한 ECDSA P-256 SPKI 공개키(base64url) 형식이 아닙니다.");
+      }
+      if (!cryptoObj || !cryptoObj.subtle || typeof cryptoObj.subtle.importKey !== "function") {
+        throw new Error("브라우저 Web Crypto Subtle API를 사용할 수 없습니다.");
+      }
+      return cryptoObj.subtle.importKey(
+        "spki",
+        base64UrlToBytes(clean),
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["verify"]
+      );
+    }
+
     async function signCommandInput(cryptoKey, signingInput) {
       if (!cryptoObj || !cryptoObj.subtle || typeof cryptoObj.subtle.sign !== "function") {
         throw new Error("브라우저 Web Crypto 서명 API를 사용할 수 없습니다.");
       }
-      const sigBuf = await cryptoObj.subtle.sign("HMAC", cryptoKey, encodeUtf8Bytes(signingInput));
+      const alg =
+        controlState.type === "ecdsa-p256"
+          ? { name: "ECDSA", hash: "SHA-256" }
+          : "HMAC";
+      const sigBuf = await cryptoObj.subtle.sign(alg, cryptoKey, encodeUtf8Bytes(signingInput));
       return bytesToBase64Url(new Uint8Array(sigBuf));
     }
 
     async function verifyCommandAckWithKey(cryptoKey, ack, repoSlug, prNumber) {
       if (
-        !cryptoKey ||
         !ack ||
         !ack.sig ||
-        ack.keyId !== controlState.keyId ||
         !cryptoObj ||
         !cryptoObj.subtle ||
         typeof cryptoObj.subtle.verify !== "function"
@@ -488,14 +644,32 @@
           summary: ack.summary || "",
           ts: ack.ts,
         });
-        return Boolean(
-          await cryptoObj.subtle.verify(
-            "HMAC",
-            cryptoKey,
-            base64UrlToBytes(ack.sig),
-            encodeUtf8Bytes(input)
-          )
-        );
+        if (controlState.ackVerifyKey && ack.sig.length === 86) {
+          return Boolean(
+            await cryptoObj.subtle.verify(
+              { name: "ECDSA", hash: "SHA-256" },
+              controlState.ackVerifyKey,
+              base64UrlToBytes(ack.sig),
+              encodeUtf8Bytes(input)
+            )
+          );
+        }
+        if (
+          controlState.type === "hmac" &&
+          cryptoKey &&
+          ack.keyId === controlState.keyId &&
+          ack.sig.length === 43
+        ) {
+          return Boolean(
+            await cryptoObj.subtle.verify(
+              "HMAC",
+              cryptoKey,
+              base64UrlToBytes(ack.sig),
+              encodeUtf8Bytes(input)
+            )
+          );
+        }
+        return false;
       } catch (_) {
         return false;
       }
@@ -559,10 +733,28 @@
       return list.length > 0 ? list : ["all"];
     }
 
+    function clearOneTimeGeneratedSecret() {
+      pendingOneTimeGeneratedSecret = "";
+      if (els.generatedKeyStatus) {
+        els.generatedKeyStatus.textContent = "";
+      }
+      setVisible(els.generatedKeyBox, false);
+    }
+
+    function generateRandomControlSecret() {
+      if (!cryptoObj || typeof cryptoObj.getRandomValues !== "function") {
+        throw new Error("암호학적 난수 생성기(Web Crypto)를 사용할 수 없습니다.");
+      }
+      const buf = new Uint8Array(32);
+      cryptoObj.getRandomValues(buf);
+      return bytesToBase64Url(buf);
+    }
+
     function syncControlModeUi() {
       if (els.controlModeBadge) {
         if (controlState.enabled && controlState.pr) {
-          els.controlModeBadge.textContent = `제어 모드 · PR #${controlState.pr} (메모리 전용)`;
+          const storeTag = controlState.persisted ? "기기 비추출 키" : "메모리 전용";
+          els.controlModeBadge.textContent = `제어 모드 · PR #${controlState.pr} (${storeTag})`;
           els.controlModeBadge.className = "badge st-ok";
         } else {
           els.controlModeBadge.textContent = "읽기 전용";
@@ -570,6 +762,7 @@
         }
       }
       setVisible(els.disableControlBtn, controlState.enabled);
+      setVisible(els.deleteSavedKeyBtn, hasSavedDeviceKey);
       if (els.rememberSession) {
         if (controlState.enabled) {
           els.rememberSession.checked = false;
@@ -618,20 +811,30 @@
 
     function disableControlMode(opts) {
       abortInFlightCommands();
+      clearOneTimeGeneratedSecret();
+      if (!(opts && opts.silent)) {
+        userManuallyDisabledControl = true;
+      }
       controlState = {
         enabled: false,
+        type: "hmac",
         pr: null,
         keyId: "k1",
         authorId: null,
         cryptoKey: null,
+        publicKeySpki: null,
+        ackVerifyKey: null,
+        ackPublicKeySpki: null,
+        persisted: false,
       };
       if (els.controlSecretInput) {
         els.controlSecretInput.value = "";
       }
       if (opts && opts.clearFields) {
-        if (els.controlPrInput) els.controlPrInput.value = "";
+        if (els.controlPrInput) els.controlPrInput.value = "27";
         if (els.controlKeyIdInput) els.controlKeyIdInput.value = "k1";
         if (els.controlAuthorIdInput) els.controlAuthorIdInput.value = "";
+        if (els.controlAckPubkeyInput) els.controlAckPubkeyInput.value = "";
       }
       syncControlModeUi();
       if (!(opts && opts.silent)) {
@@ -1019,7 +1222,8 @@
       return resp.json();
     }
 
-    async function enableControlMode() {
+    async function activateControlModeWithSecret(rawSecret, opts) {
+      const modeType = opts && opts.type === "ecdsa-p256" ? "ecdsa-p256" : "hmac";
       const token = getActiveToken();
       if (!token) {
         showBanner(
@@ -1043,8 +1247,7 @@
         showBanner(els.statusBanner, "제어 키 ID는 1~32자 영문/숫자/_/- 형식이어야 합니다.", "error");
         return false;
       }
-      const rawSecret = String((els.controlSecretInput && els.controlSecretInput.value) || "");
-      if (rawSecret.length < 32) {
+      if (modeType === "hmac" && (typeof rawSecret !== "string" || rawSecret.length < 32)) {
         showBanner(els.statusBanner, "방장 제어 키는 32자 이상이어야 합니다.", "error");
         return false;
       }
@@ -1065,6 +1268,10 @@
         authorId = parsedAuthor;
       }
 
+      const rawAckPub = String(
+        (els.controlAckPubkeyInput && els.controlAckPubkeyInput.value) || ""
+      ).trim();
+
       // Immediately purge any sessionStorage token before enabling write/control mode.
       purgeSessionStorageTokens();
       if (els.rememberSession) {
@@ -1073,6 +1280,8 @@
       }
 
       abortInFlightCommands();
+      clearOneTimeGeneratedSecret();
+      userManuallyDisabledControl = false;
       const cmdGen = commandGeneration;
       const controller = AbortControllerCtor ? new AbortControllerCtor() : null;
       const signal = controller ? controller.signal : undefined;
@@ -1083,8 +1292,26 @@
       }
 
       try {
-        const cryptoKey = await importNonExtractableHmacKey(rawSecret);
-        if (isStale()) return false;
+        let cryptoKey = null;
+        let publicKeySpki = null;
+        let ackVerifyKey = null;
+        let ackPublicKeySpki = null;
+
+        if (rawAckPub) {
+          ackVerifyKey = await importP256PublicKey(rawAckPub);
+          if (isStale()) return false;
+          ackPublicKeySpki = rawAckPub;
+        }
+
+        if (modeType === "ecdsa-p256") {
+          const kp = await generateNonExtractableP256KeyPair();
+          if (isStale()) return false;
+          cryptoKey = kp.privateKey;
+          publicKeySpki = kp.publicKeySpki;
+        } else {
+          cryptoKey = await importNonExtractableHmacKey(rawSecret);
+          if (isStale()) return false;
+        }
 
         if (!authorId) {
           const viewer = await githubGetViewer(token, signal);
@@ -1099,21 +1326,64 @@
           }
         }
 
+        let persisted = false;
+        const wantDeviceSave = Boolean(els.rememberDeviceKey && els.rememberDeviceKey.checked);
+        if (wantDeviceSave && keyStore && typeof keyStore.save === "function") {
+          try {
+            // Store ONLY the non-extractable CryptoKey + public metadata (NEVER raw secret or PAT!).
+            await keyStore.save({
+              type: modeType,
+              repoSlug: currentRepoSlug,
+              pr,
+              keyId,
+              authorId,
+              cryptoKey,
+              publicKeySpki,
+              ackPublicKeySpki,
+            });
+            if (isStale()) return false;
+            persisted = true;
+            hasSavedDeviceKey = true;
+          } catch (_) {
+            persisted = false;
+          }
+        }
+
         controlState = {
           enabled: true,
+          type: modeType,
           pr,
           keyId,
           authorId,
           cryptoKey,
+          publicKeySpki,
+          ackVerifyKey,
+          ackPublicKeySpki,
+          persisted,
         };
+
+        if (modeType === "ecdsa-p256" && publicKeySpki) {
+          pendingOneTimeGeneratedSecret =
+            `@Muse 대시보드 기기 공개키 등록해줘 (PR #${pr}, keyId: ${keyId}, type: ecdsa-p256, publicKey: ${publicKeySpki})`;
+          if (els.generatedKeyStatus) {
+            els.generatedKeyStatus.textContent =
+              `비추출 개인키(ECDSA P-256 · 키 ID '${keyId}')가 이 기기 브라우저 안에 생성되었습니다` +
+              `${persisted ? " (IndexedDB 저장 완료 · 다음 접속부터 키 입력 없음)" : " (이번 세션 메모리 전용)"}. ` +
+              `개인키는 절대 밖으로 나가지 않으며, 아래 버튼으로 비밀이 아닌 '공개키'만 복사해 Discord에 붙여넣으면 Muse가 VM에 등록합니다.`;
+          }
+          setVisible(els.generatedKeyBox, true);
+        }
+
         syncControlModeUi();
         showBanner(
           els.statusBanner,
-          `제어 모드가 켜졌습니다 (전용 제어 PR #${pr} · 키 ID ${keyId} · 비추출 메모리 전용 · sessionStorage 비활성).`,
+          `제어 모드가 켜졌습니다 (전용 제어 PR #${pr} · 키 ID ${keyId} · ${modeType === "ecdsa-p256" ? "비대칭 P-256 비추출 키" : "HMAC 비추출 키"} · ${persisted ? "기기 저장" : "메모리 전용"} · PAT sessionStorage 비활성).`,
           ""
         );
         showCommandFeedback(
-          `제어 모드 활성: PR #${pr}로 HMAC-SHA256 서명 명령을 전송할 수 있습니다. 사용 후 반드시 '연결 해제 / 토큰 삭제'를 누르세요.`,
+          modeType === "ecdsa-p256"
+            ? `기기 키 생성 완료: 아래 'Muse 등록용 공개키 문구 복사'로 공개키를 전달해 등록을 마치면 바로 PR #${pr}로 서명 명령을 실행할 수 있습니다.`
+            : `제어 모드 활성: PR #${pr}로 서명 명령을 전송할 수 있습니다. 사용 후 반드시 '연결 해제 / 토큰 삭제'를 누르세요.`,
           ""
         );
         return true;
@@ -1133,6 +1403,164 @@
           commandAbortController = null;
         }
       }
+    }
+
+    async function enableControlMode() {
+      const rawSecret = String((els.controlSecretInput && els.controlSecretInput.value) || "");
+      // If user updated server ack public key while already on a saved asymmetric device key, apply it cleanly!
+      if (!rawSecret && controlState.enabled && controlState.type === "ecdsa-p256") {
+        const rawAckPub = String(
+          (els.controlAckPubkeyInput && els.controlAckPubkeyInput.value) || ""
+        ).trim();
+        try {
+          const ackVerifyKey = rawAckPub ? await importP256PublicKey(rawAckPub) : null;
+          controlState.ackVerifyKey = ackVerifyKey;
+          controlState.ackPublicKeySpki = rawAckPub || null;
+          if (controlState.persisted && keyStore && typeof keyStore.save === "function") {
+            await keyStore.save({
+              type: controlState.type,
+              repoSlug: currentRepoSlug,
+              pr: controlState.pr,
+              keyId: controlState.keyId,
+              authorId: controlState.authorId,
+              cryptoKey: controlState.cryptoKey,
+              publicKeySpki: controlState.publicKeySpki,
+              ackPublicKeySpki: controlState.ackPublicKeySpki,
+            });
+          }
+          showBanner(
+            els.statusBanner,
+            rawAckPub
+              ? "서버 결과 검증 공개키를 저장했습니다. 새로고침 시 서명된 실행 결과를 검증 표시합니다."
+              : "서버 결과 검증 공개키를 비웠습니다.",
+            ""
+          );
+          return true;
+        } catch (err) {
+          showBanner(els.statusBanner, (err && err.message) || "공개키 형식을 확인하세요.", "error");
+          return false;
+        }
+      }
+      return activateControlModeWithSecret(rawSecret, { type: "hmac" });
+    }
+
+    async function generateAndEnableControlKey() {
+      return activateControlModeWithSecret("", { type: "ecdsa-p256" });
+    }
+
+    async function copyOneTimeGeneratedSecret() {
+      if (!pendingOneTimeGeneratedSecret) {
+        showBanner(els.statusBanner, "복사할 공개키 등록 문구가 없습니다.", "warn");
+        return false;
+      }
+      if (!clipboard || typeof clipboard.writeText !== "function") {
+        showBanner(
+          els.statusBanner,
+          `이 브라우저에서 클립보드 복사를 사용할 수 없습니다. 아래 공개키 등록 문구를 직접 복사하세요: ${pendingOneTimeGeneratedSecret}`,
+          "warn"
+        );
+        return false;
+      }
+      try {
+        await clipboard.writeText(pendingOneTimeGeneratedSecret);
+        showBanner(
+          els.statusBanner,
+          "Muse 등록용 공개키 문구를 클립보드에 복사했습니다(비밀키가 아닌 공개키만 포함). Discord에 붙여넣으면 Muse가 VM에 등록합니다.",
+          ""
+        );
+        return true;
+      } catch (_) {
+        showBanner(els.statusBanner, "클립보드 복사에 실패했습니다. 브라우저 권한을 확인하세요.", "error");
+        return false;
+      }
+    }
+
+    async function tryRestoreSavedDeviceKey(targetRepoSlug) {
+      if (!keyStore || typeof keyStore.load !== "function") {
+        return false;
+      }
+      const cmdGen = commandGeneration;
+      try {
+        const saved = await keyStore.load();
+        if (cmdGen !== commandGeneration) {
+          return false;
+        }
+        const savedType = saved && saved.type === "ecdsa-p256" ? "ecdsa-p256" : "hmac";
+        if (
+          !saved ||
+          !saved.cryptoKey ||
+          saved.cryptoKey.extractable !== false ||
+          !Core.validateControlPrNumber(saved.pr) ||
+          !Number.isSafeInteger(saved.authorId) ||
+          saved.authorId <= 0 ||
+          typeof saved.keyId !== "string" ||
+          !/^[A-Za-z0-9_-]{1,32}$/.test(saved.keyId)
+        ) {
+          hasSavedDeviceKey = false;
+          syncControlModeUi();
+          return false;
+        }
+        hasSavedDeviceKey = true;
+        if (targetRepoSlug && saved.repoSlug && saved.repoSlug !== targetRepoSlug) {
+          syncControlModeUi();
+          return false;
+        }
+        let ackVerifyKey = null;
+        if (saved.ackPublicKeySpki) {
+          try {
+            ackVerifyKey = await importP256PublicKey(saved.ackPublicKeySpki);
+            if (cmdGen !== commandGeneration) return false;
+          } catch (_) {
+            ackVerifyKey = null;
+          }
+        }
+        // Always ensure PAT never lingers in sessionStorage when restoring Control Mode.
+        purgeSessionStorageTokens();
+        if (els.rememberSession) {
+          els.rememberSession.checked = false;
+          els.rememberSession.disabled = true;
+        }
+        controlState = {
+          enabled: true,
+          type: savedType,
+          pr: saved.pr,
+          keyId: saved.keyId,
+          authorId: saved.authorId,
+          cryptoKey: saved.cryptoKey,
+          publicKeySpki: saved.publicKeySpki || null,
+          ackVerifyKey,
+          ackPublicKeySpki: saved.ackPublicKeySpki || null,
+          persisted: true,
+        };
+        if (els.controlPrInput) els.controlPrInput.value = String(saved.pr);
+        if (els.controlKeyIdInput) els.controlKeyIdInput.value = saved.keyId;
+        if (els.controlAuthorIdInput) els.controlAuthorIdInput.value = String(saved.authorId);
+        if (els.controlAckPubkeyInput && saved.ackPublicKeySpki) {
+          els.controlAckPubkeyInput.value = saved.ackPublicKeySpki;
+        }
+        syncControlModeUi();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function deleteSavedDeviceKey() {
+      if (keyStore && typeof keyStore.remove === "function") {
+        try {
+          await keyStore.remove();
+        } catch (_) {
+          // Ignore IndexedDB deletion errors.
+        }
+      }
+      hasSavedDeviceKey = false;
+      disableControlMode({ silent: true, clearFields: true });
+      showBanner(
+        els.statusBanner,
+        "이 기기에 저장된 비추출 제어 키를 영구 삭제하고 제어 모드를 해제했습니다.",
+        ""
+      );
+      return true;
     }
 
     async function copyFallbackText(text, label) {
@@ -2134,6 +2562,12 @@
       showBanner(els.scopeBanner, "", "");
 
       try {
+        if (!controlState.enabled && !userManuallyDisabledControl && keyStore) {
+          await tryRestoreSavedDeviceKey(parsedRepo.slug);
+          if (isStale()) {
+            return;
+          }
+        }
         const [statusRes, matrixRes, budgetRes, commitRes] = await Promise.all([
           githubGetJson(parsedRepo.slug, "contents/STATUS.md", token, signal),
           githubGetJson(parsedRepo.slug, "contents/docs/ops/agent-matrix.md", token, signal),
@@ -2667,6 +3101,12 @@
       });
     }
 
+    if (els.generateControlKeyBtn) {
+      els.generateControlKeyBtn.addEventListener("click", function () {
+        generateAndEnableControlKey();
+      });
+    }
+
     if (els.enableControlBtn) {
       els.enableControlBtn.addEventListener("click", function () {
         enableControlMode();
@@ -2676,6 +3116,24 @@
     if (els.disableControlBtn) {
       els.disableControlBtn.addEventListener("click", function () {
         disableControlMode();
+      });
+    }
+
+    if (els.deleteSavedKeyBtn) {
+      els.deleteSavedKeyBtn.addEventListener("click", function () {
+        deleteSavedDeviceKey();
+      });
+    }
+
+    if (els.copyGeneratedKeyBtn) {
+      els.copyGeneratedKeyBtn.addEventListener("click", function () {
+        copyOneTimeGeneratedSecret();
+      });
+    }
+
+    if (els.clearGeneratedKeyBtn) {
+      els.clearGeneratedKeyBtn.addEventListener("click", function () {
+        clearOneTimeGeneratedSecret();
       });
     }
 
@@ -2926,6 +3384,7 @@
         return;
       }
       abortInFlightRequests();
+      userManuallyDisabledControl = false;
       disableControlMode({ silent: true });
       clearAllDashboardDom();
       currentRepoSlug = repoInput;
@@ -2962,7 +3421,13 @@
     }
 
     els.disconnectBtn.addEventListener("click", function () {
-      wipeTokenAndState("연결을 해제하고 브라우저 메모리 및 세션에서 토큰을 삭제했습니다.", true);
+      const deviceNote = hasSavedDeviceKey
+        ? " (이 기기에 저장된 비추출 기기 키는 유지됩니다 — 공용 기기라면 '이 기기 저장 키 영구 삭제'를 누르세요.)"
+        : "";
+      wipeTokenAndState(
+        `연결을 해제하고 브라우저 메모리 및 세션에서 토큰을 삭제했습니다.${deviceNote}`,
+        true
+      );
     });
 
     els.themeBtn.addEventListener("click", function () {
@@ -2972,6 +3437,20 @@
     els.statusFilter.addEventListener("change", applyStatusFilter);
 
     updateNewRoomPreview();
+
+    if (keyStore && typeof keyStore.load === "function") {
+      keyStore
+        .load()
+        .then(function (saved) {
+          if (saved && saved.cryptoKey && saved.cryptoKey.extractable === false) {
+            hasSavedDeviceKey = true;
+            syncControlModeUi();
+          }
+        })
+        .catch(function () {
+          // Ignore IndexedDB probe errors.
+        });
+    }
 
     if (storage) {
       try {
@@ -2999,13 +3478,22 @@
       syncAuthControls,
       setActiveTab,
       enableControlMode,
+      generateAndEnableControlKey,
+      copyOneTimeGeneratedSecret,
+      tryRestoreSavedDeviceKey,
+      deleteSavedDeviceKey,
       disableControlMode,
       getControlState: () => ({
         enabled: controlState.enabled,
+        type: controlState.type,
         pr: controlState.pr,
         keyId: controlState.keyId,
         authorId: controlState.authorId,
         hasCryptoKey: Boolean(controlState.cryptoKey),
+        publicKeySpki: controlState.publicKeySpki,
+        hasAckVerifyKey: Boolean(controlState.ackVerifyKey),
+        persisted: controlState.persisted,
+        hasSavedDeviceKey,
       }),
       getRecentCommands: () => recentCommands.slice(),
       getActiveTab: () => activeTab,

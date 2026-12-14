@@ -1168,9 +1168,17 @@ function createStudioDom() {
     ["control-pr-input", "input"],
     ["control-key-id-input", "input"],
     ["control-author-id-input", "input"],
+    ["control-ack-pubkey-input", "input"],
     ["control-secret-input", "input"],
+    ["remember-device-key", "input"],
+    ["generate-control-key-btn", "button"],
     ["enable-control-btn", "button"],
     ["disable-control-btn", "button"],
+    ["delete-saved-key-btn", "button"],
+    ["generated-key-box", "div"],
+    ["generated-key-status", "div"],
+    ["copy-generated-key-btn", "button"],
+    ["clear-generated-key-btn", "button"],
     ["new-room-toggle-btn", "button"],
     ["chat-room-pills", "div"],
     ["new-room-panel", "div"],
@@ -1694,4 +1702,172 @@ test("P2 regression: double-click submit locks in-flight POST without abort/dupl
   const resolvedCmd = app.getRecentCommands().find((c) => c.id === uncertainCmdId);
   assert.equal(resolvedCmd.status, "accepted");
   assert.match(dom.byId.get("command-feedback").textContent, /이미 접수된 것을 확인해 중복 게시를 막았습니다/);
+});
+
+test("Asymmetric ECDSA P-256 device key: zero-secret auto-generation, public-key-only copy, IndexedDB auto-restore, server ack pubkey verify, and permanent delete", async () => {
+  const { createPublicKey, verify: nodeVerify, sign: nodeSign, generateKeyPairSync } = await import("node:crypto");
+  const dom = createStudioDom();
+  const storage = createFakeStorage();
+  const copied = [];
+  const posted = [];
+  let controlComments = [];
+
+  // Simulated IndexedDB keyStore (stores structured-cloned non-extractable CryptoKey)
+  let storedRecord = null;
+  const fakeKeyStore = {
+    async load() {
+      return storedRecord;
+    },
+    async save(rec) {
+      storedRecord = rec;
+    },
+    async remove() {
+      storedRecord = null;
+    },
+  };
+
+  // Server-only ECDSA P-256 ack keypair (representing Muse VM)
+  const serverAckKp = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const serverAckPubSpki = serverAckKp.publicKey
+    .export({ format: "der", type: "spki" })
+    .toString("base64url");
+
+  const baseFetch = makeStandardFetch({}).fn;
+  const fetchFn = async (url, opts = {}) => {
+    if (url === "https://api.github.com/user") {
+      return okResponse({ id: 55501, login: "dykim1004" });
+    }
+    if (url.endsWith("/issues/27/comments") && opts.method === "POST") {
+      const body = JSON.parse(opts.body).body;
+      posted.push(body);
+      controlComments.push({ id: 300 + posted.length, body });
+      return okResponse({ id: 300 + posted.length, body });
+    }
+    if (url.includes("/issues/27/comments")) {
+      return okResponse(controlComments.slice());
+    }
+    return baseFetch(url, opts);
+  };
+
+  const app = App.initDashboardApp({
+    doc: dom,
+    core: Core,
+    fetchFn,
+    storage,
+    keyStore: fakeKeyStore,
+    AbortControllerCtor: AbortController,
+    cryptoObj: globalThis.crypto,
+    clipboard: {
+      writeText: async (t) => copied.push(t),
+    },
+    nowFn: () => 1797250000000,
+  });
+
+  // 1) Connect PAT (even with remember-session checked)
+  dom.byId.get("token-input").value = "tok-p256";
+  dom.byId.get("remember-session").checked = true;
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(storage.getItem(App.SESSION_TOKEN_KEY), "tok-p256");
+
+  // 2) Auto-generate asymmetric ECDSA P-256 device key on PR #27 (ZERO secret typed!)
+  dom.byId.get("control-pr-input").value = "27";
+  dom.byId.get("control-key-id-input").value = "k1";
+  dom.byId.get("control-ack-pubkey-input").value = serverAckPubSpki;
+  dom.byId.get("remember-device-key").checked = true;
+  assert.equal(await app.generateAndEnableControlKey(), true);
+
+  // Verify non-extractable private key stored in keyStore, ZERO raw secret, sessionStorage purged
+  assert.ok(storedRecord);
+  assert.equal(storedRecord.type, "ecdsa-p256");
+  assert.equal(storedRecord.cryptoKey.extractable, false);
+  assert.equal("secret" in storedRecord, false);
+  assert.equal(storage.getItem(App.SESSION_TOKEN_KEY), null);
+  assert.equal(dom.byId.get("remember-session").disabled, true);
+  assert.equal(dom.byId.get("generated-key-box").hidden, false);
+
+  // Copy button copies ONLY the public key registration line for Muse
+  assert.equal(await app.copyOneTimeGeneratedSecret(), true);
+  assert.equal(copied.length, 1);
+  assert.match(copied[0], /@Muse 대시보드 기기 공개키 등록해줘 \(PR #27, keyId: k1, type: ecdsa-p256, publicKey: [A-Za-z0-9_-]{122}\)/);
+  const pubSpki = app.getControlState().publicKeySpki;
+  assert.equal(pubSpki.length, 122);
+
+  // 3) Submit new room -> Node verifies 86-char ECDSA P-256 signature with ONLY pubSpki!
+  dom.byId.get("new-room-toggle-btn").dispatch("click");
+  dom.byId.get("new-room-name").value = "주제방: 비대칭 무입력";
+  dom.byId.get("new-room-submit-btn").dispatch("click");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(posted.length, 1);
+  const env = JSON.parse(posted[0].match(/^<!-- dotroom:cmd:v1 (\{[\s\S]*?\}) -->/)[1]);
+  assert.equal(env.sig.length, 86);
+  const signingInput = Core.buildCommandSigningInput({
+    repo: "org-a/repo-a",
+    pr: 27,
+    keyId: "k1",
+    authorId: 55501,
+    id: env.id,
+    ts: env.ts,
+    op: env.op,
+    args: env.args,
+  });
+  const nodePub = createPublicKey({ key: Buffer.from(pubSpki, "base64url"), format: "der", type: "spki" });
+  assert.equal(
+    nodeVerify("sha256", Buffer.from(signingInput, "utf8"), { key: nodePub, dsaEncoding: "ieee-p1363" }, Buffer.from(env.sig, "base64url")),
+    true
+  );
+
+  // 4) Server-only ECDSA P-256 ack verified by browser; unsigned/wrong-key acks rejected!
+  const badAckSig = "X".repeat(86);
+  controlComments.push({
+    id: 401,
+    body: `<!-- dotroom:cmd-ack:v1 {"id":"${env.id}","keyId":"srv-ack-1","op":"create_topic_room","roomId":"fake000000000000","sig":"${badAckSig}","status":"executed","summary":"위조","ts":1797250001000,"v":1} -->\n위조`,
+  });
+  await app.loadDashboard();
+  assert.doesNotMatch(dom.byId.get("command-status-list").collectText(), /실행 완료/);
+
+  const ackTs = 1797250002000;
+  const ackInput = Core.buildAckSigningInput({
+    repo: "org-a/repo-a",
+    pr: 27,
+    keyId: "srv-ack-1",
+    id: env.id,
+    op: "create_topic_room",
+    status: "executed",
+    roomId: "realroom12345678",
+    summary: "주제방 생성 완료",
+    ts: ackTs,
+  });
+  const serverAckSig = nodeSign("sha256", Buffer.from(ackInput, "utf8"), {
+    key: serverAckKp.privateKey,
+    dsaEncoding: "ieee-p1363",
+  }).toString("base64url");
+  controlComments.push({
+    id: 402,
+    body: `<!-- dotroom:cmd-ack:v1 {"id":"${env.id}","keyId":"srv-ack-1","op":"create_topic_room","roomId":"realroom12345678","sig":"${serverAckSig}","status":"executed","summary":"주제방 생성 완료","ts":${ackTs},"v":1} -->\n완료`,
+  });
+  await app.loadDashboard();
+  assert.match(dom.byId.get("command-status-list").collectText(), /실행 완료/);
+  assert.match(dom.byId.get("command-status-list").collectText(), /realroom12345678/);
+
+  // 5) Disconnect drops active in-memory key & wipes DOM, then reconnect auto-restores saved device key with ZERO key input!
+  dom.byId.get("disconnect-btn").dispatch("click");
+  assert.equal(app.getControlState().enabled, false);
+  assert.equal(app.getControlState().hasCryptoKey, false);
+  assert.equal(app.getControlState().hasSavedDeviceKey, true);
+
+  dom.byId.get("token-input").value = "tok-p256-reconnect";
+  dom.byId.get("auth-form").dispatch("submit", { preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 35));
+  assert.equal(app.getControlState().enabled, true);
+  assert.equal(app.getControlState().type, "ecdsa-p256");
+  assert.equal(app.getControlState().pr, 27);
+  assert.equal(app.getControlState().hasCryptoKey, true);
+  assert.equal(app.getControlState().hasAckVerifyKey, true);
+
+  // 6) Permanent delete removes key from IndexedDB & disables Control Mode
+  assert.equal(await app.deleteSavedDeviceKey(), true);
+  assert.equal(storedRecord, null);
+  assert.equal(app.getControlState().enabled, false);
+  assert.equal(app.getControlState().hasSavedDeviceKey, false);
 });
